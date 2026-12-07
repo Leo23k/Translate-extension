@@ -13,6 +13,14 @@
   .row input { margin: 0; }
   .hint { margin-top: 10px; font-size: 12px; color: #777; }
   #err { color: #dc2626; font-size: 12px; margin-top: 8px; }
+  h2 { font-size: 14px; margin: 16px 0 4px; padding-top: 12px; border-top: 1px solid #e5e7eb; }
+  .row { align-items: flex-start; }
+  .row input { margin-top: 3px; }
+  .keybox { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .keybox[hidden] { display: none; }
+  .keybox input { padding: 6px; font-size: 13px; border-radius: 6px; border: 1px solid #ccc; }
+  .keybox a { font-size: 12px; color: #2563eb; }
+  .ok { color: #16a34a; } .bad { color: #dc2626; }
 </style>
 </head>
 <body>
@@ -23,6 +31,31 @@
   <div class="row"><input type="checkbox" id="autoSite"><span>Luôn tự dịch trang <b id="host"></b></span></div>
   <div class="row"><input type="checkbox" id="autoAll"><span>Tự dịch mọi trang web</span></div>
   <div id="err"></div>
+
+  <h2>Dịch chat livestream</h2>
+  <div class="row"><input type="checkbox" id="chatEnabled"><span>Tự dịch chat (YouTube, Twitch, Kick, TikTok, Douyin, Bilibili, Huya, Douyu, Trovo, Rumble)</span></div>
+  <label for="chatMode">Hiển thị</label>
+  <select id="chatMode">
+    <option value="below">Bản dịch dưới tin gốc</option>
+    <option value="replace">Thay tin gốc (rê chuột xem gốc)</option>
+  </select>
+  <label for="provider">Dịch vụ dịch chat</label>
+  <select id="provider">
+    <option value="google">Google Dịch (không cần key)</option>
+    <option value="deepl">DeepL Free — tự nhiên hơn, 500k ký tự/tháng</option>
+    <option value="microsoft">Microsoft Translator Free — 2 triệu ký tự/tháng</option>
+  </select>
+  <div id="deeplBox" class="keybox" hidden>
+    <input id="deeplKey" type="password" placeholder="DeepL API key (kết thúc bằng :fx)" autocomplete="off">
+    <a href="https://www.deepl.com/pro-api" target="_blank">Lấy key miễn phí</a>
+  </div>
+  <div id="msBox" class="keybox" hidden>
+    <input id="msKey" type="password" placeholder="Azure Translator key" autocomplete="off">
+    <input id="msRegion" placeholder="Region (vd: southeastasia)" autocomplete="off">
+    <a href="https://azure.microsoft.com/products/ai-services/ai-translator" target="_blank">Lấy key miễn phí (gói F0)</a>
+  </div>
+  <div id="provStatus" class="hint"></div>
+
   <div class="hint">Phím tắt: Alt+T · Chuột phải → "Dịch đoạn đã chọn"</div>
   <script src="languages.js"></script>
   <script src="popup.js"></script>

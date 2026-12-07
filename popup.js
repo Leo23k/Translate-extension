@@ -47,3 +47,43 @@ $("autoSite").onchange = async (e) => {
 };
 
 $("autoAll").onchange = (e) => chrome.storage.sync.set({ autoAll: e.target.checked });
+
+// ---------- Dịch chat ----------
+const prov = $("provider"), provStatus = $("provStatus");
+function showKeyBoxes() {
+  $("deeplBox").hidden = prov.value !== "deepl";
+  $("msBox").hidden = prov.value !== "microsoft";
+}
+
+let testTimer = null;
+function testProvider() {
+  clearTimeout(testTimer);
+  if (prov.value === "google") { provStatus.textContent = ""; return; }
+  const hasKey = prov.value === "deepl" ? $("deeplKey").value.trim() : $("msKey").value.trim();
+  if (!hasKey) { provStatus.className = "hint bad"; provStatus.textContent = "Chưa có key: đang tạm dùng Google Dịch."; return; }
+  provStatus.className = "hint"; provStatus.textContent = "Đang kiểm tra key…";
+  testTimer = setTimeout(async () => {
+    const r = await chrome.runtime.sendMessage({ type: "testProvider", provider: prov.value }).catch(() => null);
+    if (r && r.ok) { provStatus.className = "hint ok"; provStatus.textContent = "✓ Key hoạt động: " + r.result; }
+    else { provStatus.className = "hint bad"; provStatus.textContent = "✗ Key lỗi (" + ((r && r.error) || "không rõ") + "), đang tạm dùng Google Dịch."; }
+  }, 400);
+}
+
+(async () => {
+  const c = await chrome.storage.sync.get({ chatEnabled: true, chatMode: "below", provider: "google", deeplKey: "", msKey: "", msRegion: "" });
+  $("chatEnabled").checked = c.chatEnabled;
+  $("chatMode").value = c.chatMode;
+  prov.value = c.provider;
+  $("deeplKey").value = c.deeplKey;
+  $("msKey").value = c.msKey;
+  $("msRegion").value = c.msRegion;
+  showKeyBoxes();
+  testProvider();
+})();
+
+$("chatEnabled").onchange = (e) => chrome.storage.sync.set({ chatEnabled: e.target.checked });
+$("chatMode").onchange = (e) => chrome.storage.sync.set({ chatMode: e.target.value });
+prov.onchange = async () => { showKeyBoxes(); await chrome.storage.sync.set({ provider: prov.value }); testProvider(); };
+for (const id of ["deeplKey", "msKey", "msRegion"]) {
+  $(id).onchange = async (e) => { await chrome.storage.sync.set({ [id]: e.target.value.trim() }); testProvider(); };
+}

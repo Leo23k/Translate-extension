@@ -4,6 +4,33 @@ html[data-pt-translated] input::placeholder {
   letter-spacing: normal !important;
 }
 
+/* ---- Dịch chat livestream ---- */
+.pt-chat-tr {
+  display: block;
+  margin-top: 2px;
+  padding-left: 6px;
+  border-left: 2px solid #8b5cf6;
+  color: #a78bfa;
+  font-style: normal;
+  font-weight: 500;
+  line-height: 1.35;
+  word-break: break-word;
+  font-family: "Segoe UI", Roboto, Arial, "Noto Sans", sans-serif;
+  letter-spacing: normal;
+}
+.pt-chat-tr.pt-chat-replace {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  font-weight: inherit;
+}
+/* Chế độ "thay thế": ẩn chữ gốc, chỉ còn bản dịch (rê chuột để xem bản gốc) */
+.pt-chat-hide-orig { font-size: 0 !important; }
+.pt-chat-hide-orig > img { display: none !important; }
+.pt-chat-hide-orig > .pt-chat-tr { font-size: var(--pt-chat-fs, 13px) !important; }
+
 .pt-tooltip {
   position: fixed;
   z-index: 2147483647;

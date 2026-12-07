@@ -1,10 +1,12 @@
-// Service worker: gọi Google Translate, cache kết quả, retry khi lỗi mạng.
-const cache = new Map(); // key: tl + "\u0001" + text -> translation
-const CACHE_MAX = 20000;
+// Service worker: gọi dịch vụ dịch, cache kết quả, retry khi lỗi mạng.
+// - Dịch trang: Google Dịch (miễn phí, không cần key).
+// - Dịch chat: dùng dịch vụ người dùng chọn (Google / DeepL Free / Microsoft Azure Free), lỗi thì quay về Google.
+
+const cache = new Map(); // key -> {t, src}
+const CACHE_MAX = 30000;
 
 function cacheSet(k, v) {
   if (cache.size >= CACHE_MAX) {
-    // xoá ~10% mục cũ nhất
     let n = CACHE_MAX / 10;
     for (const key of cache.keys()) { cache.delete(key); if (--n <= 0) break; }
   }
@@ -13,77 +15,120 @@ function cacheSet(k, v) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function fetchWithRetry(url, opts, tries = 3) {
+async function fetchJSON(url, opts = {}, tries = 3, timeout = 15000) {
   let lastErr;
   for (let i = 0; i < tries; i++) {
     try {
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 15000);
+      const timer = setTimeout(() => ctrl.abort(), timeout);
       const res = await fetch(url, { ...opts, signal: ctrl.signal });
       clearTimeout(timer);
-      if (res.status === 429 || res.status >= 500) throw new Error("HTTP " + res.status);
-      if (!res.ok) throw new Error("HTTP " + res.status);
+      if (!res.ok) {
+        const err = new Error("HTTP " + res.status);
+        err.status = res.status;
+        // Lỗi key/quota/ngôn ngữ không hỗ trợ: không thử lại
+        if (res.status >= 400 && res.status < 500 && res.status !== 429) { err.fatal = true; throw err; }
+        throw err;
+      }
       return await res.json();
     } catch (e) {
       lastErr = e;
-      await sleep(500 * Math.pow(2, i));
+      if (e.fatal || i === tries - 1) break;
+      await sleep(400 * Math.pow(2, i));
     }
   }
   throw lastErr;
 }
 
-// Dịch nhiều đoạn trong 1 request (endpoint translate_a/t hỗ trợ nhiều tham số q)
-async function translateBatchRemote(texts, tl, sl = "auto") {
+// ---------------- Google ----------------
+async function googleBatch(texts, tl, fast) {
   const body = new URLSearchParams();
   for (const t of texts) body.append("q", t);
-  const url = `https://translate.googleapis.com/translate_a/t?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&format=text`;
-  const data = await fetchWithRetry(url, {
+  const url = `https://translate.googleapis.com/translate_a/t?client=gtx&sl=auto&tl=${encodeURIComponent(tl)}&format=text`;
+  const data = await fetchJSON(url, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
     body
-  });
-  const pick = (x) => (Array.isArray(x) ? x[0] : x);
+  }, fast ? 2 : 3, fast ? 6000 : 15000);
+  const pick = (x) => Array.isArray(x) ? { t: x[0], src: x[1] || "" } : { t: x, src: "" };
   let out;
-  if (texts.length === 1) {
-    out = [pick(Array.isArray(data) && Array.isArray(data[0]) ? data[0] : data)];
-  } else {
-    out = Array.isArray(data) ? data.map(pick) : [];
-  }
-  if (out.length !== texts.length || out.some((s) => typeof s !== "string")) {
-    throw new Error("Bad batch response");
-  }
+  if (texts.length === 1) out = [pick(Array.isArray(data) && Array.isArray(data[0]) ? data[0] : data)];
+  else out = Array.isArray(data) ? data.map(pick) : [];
+  if (out.length !== texts.length || out.some((o) => typeof o.t !== "string")) throw new Error("Bad batch response");
   return out;
 }
 
-// Fallback: dịch từng đoạn bằng endpoint single
-async function translateSingleRemote(text, tl, sl = "auto") {
-  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text)}`;
-  const data = await fetchWithRetry(url, {});
-  return (data[0] || []).map((seg) => seg[0] || "").join("") || text;
+async function googleSingle(text, tl) {
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text)}`;
+  const data = await fetchJSON(url);
+  return { t: (data[0] || []).map((seg) => seg[0] || "").join("") || text, src: data[2] || "" };
 }
 
-async function translateTexts(texts, tl) {
+async function google(texts, tl, fast) {
+  try { return await googleBatch(texts, tl, fast); }
+  catch {
+    const out = [];
+    for (const t of texts) { try { out.push(await googleSingle(t, tl)); } catch { out.push(null); } }
+    return out;
+  }
+}
+
+// ---------------- DeepL (API Free: 500.000 ký tự/tháng) ----------------
+const DEEPL_MAP = { "zh-CN": "ZH-HANS", "zh-TW": "ZH-HANT", "en": "EN-US", "pt": "PT-BR", "no": "NB" };
+async function deepl(texts, tl, key) {
+  const host = key.trim().endsWith(":fx") ? "api-free.deepl.com" : "api.deepl.com";
+  const data = await fetchJSON(`https://${host}/v2/translate`, {
+    method: "POST",
+    headers: { "Authorization": "DeepL-Auth-Key " + key.trim(), "Content-Type": "application/json" },
+    body: JSON.stringify({ text: texts, target_lang: DEEPL_MAP[tl] || tl.toUpperCase() })
+  }, 2, 8000);
+  return data.translations.map((x) => ({ t: x.text, src: (x.detected_source_language || "").toLowerCase() }));
+}
+
+// ---------------- Microsoft Azure Translator (Free F0: 2 triệu ký tự/tháng) ----------------
+const MS_MAP = { "zh-CN": "zh-Hans", "zh-TW": "zh-Hant", "no": "nb", "sr": "sr-Cyrl" };
+async function microsoft(texts, tl, key, region) {
+  const headers = { "Ocp-Apim-Subscription-Key": key.trim(), "Content-Type": "application/json" };
+  if (region && region.trim()) headers["Ocp-Apim-Subscription-Region"] = region.trim();
+  const data = await fetchJSON(
+    `https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to=${encodeURIComponent(MS_MAP[tl] || tl)}`,
+    { method: "POST", headers, body: JSON.stringify(texts.map((t) => ({ Text: t }))) }, 2, 8000);
+  return data.map((x) => ({ t: x.translations[0].text, src: (x.detectedLanguage && x.detectedLanguage.language) || "" }));
+}
+
+// ---------------- Điều phối ----------------
+let settings = { provider: "google", deeplKey: "", msKey: "", msRegion: "" };
+chrome.storage.sync.get(settings, (s) => { settings = s; });
+chrome.storage.onChanged.addListener((ch) => {
+  for (const k of Object.keys(settings)) if (ch[k]) settings[k] = ch[k].newValue;
+});
+
+async function callProvider(provider, texts, tl, fast) {
+  if (provider === "deepl" && settings.deeplKey) return deepl(texts, tl, settings.deeplKey);
+  if (provider === "microsoft" && settings.msKey) return microsoft(texts, tl, settings.msKey, settings.msRegion);
+  return google(texts, tl, fast);
+}
+
+async function translate(texts, tl, { useProvider = false, fast = false } = {}) {
+  const provider = useProvider ? settings.provider : "google";
+  const prefix = provider + "\u0001" + tl + "\u0001";
   const result = new Array(texts.length);
   const missIdx = [];
   texts.forEach((t, i) => {
-    const hit = cache.get(tl + "\u0001" + t);
-    if (hit !== undefined) result[i] = hit; else missIdx.push(i);
+    const hit = cache.get(prefix + t);
+    if (hit) result[i] = hit; else missIdx.push(i);
   });
   if (missIdx.length) {
     const miss = missIdx.map((i) => texts[i]);
-    let translated;
-    try {
-      translated = await translateBatchRemote(miss, tl);
-    } catch (e) {
-      translated = [];
-      for (const t of miss) {
-        try { translated.push(await translateSingleRemote(t, tl)); }
-        catch { translated.push(null); }
-      }
+    let out;
+    try { out = await callProvider(provider, miss, tl, fast); }
+    catch (e) {
+      if (provider === "google") out = [];
+      else { try { out = await google(miss, tl, fast); } catch { out = []; } } // DeepL/MS lỗi -> Google
     }
     missIdx.forEach((i, j) => {
-      const v = translated[j];
-      if (typeof v === "string") { cacheSet(tl + "\u0001" + texts[i], v); result[i] = v; }
+      const v = out[j];
+      if (v && typeof v.t === "string") { cacheSet(prefix + texts[i], v); result[i] = v; }
       else result[i] = null;
     });
   }
@@ -91,15 +136,28 @@ async function translateTexts(texts, tl) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (msg && msg.type === "translate") {
-    translateTexts(msg.texts, msg.tl)
+  if (!msg) return;
+  if (msg.type === "translate") { // dịch trang: trả về mảng chuỗi
+    translate(msg.texts, msg.tl)
+      .then((r) => sendResponse({ ok: true, result: r.map((x) => (x ? x.t : null)) }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
+    return true;
+  }
+  if (msg.type === "translateChat") { // dịch chat: trả về [{t, src}]
+    translate(msg.texts, msg.tl, { useProvider: true, fast: true })
       .then((r) => sendResponse({ ok: true, result: r }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
-    return true; // async
+    return true;
+  }
+  if (msg.type === "testProvider") {
+    chrome.storage.sync.get(settings).then((s) => { settings = s; return callProvider(msg.provider, ["Hello, how are you?"], "vi", true); })
+      .then((r) => sendResponse({ ok: true, result: r[0] && r[0].t }))
+      .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
+    return true;
   }
 });
 
-// Menu chuột phải
+// ---------------- Menu chuột phải / phím tắt ----------------
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: "pt-page", title: "Dịch / khôi phục trang này", contexts: ["page", "frame"] });
@@ -115,14 +173,13 @@ async function ensureInjected(tabId) {
   } catch {
     try {
       await chrome.scripting.insertCSS({ target: { tabId, allFrames: true }, files: ["content.css"] });
-      await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["content.js"] });
+      await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["content.js", "chat.js"] });
       return true;
     } catch { return false; } // trang chrome://, Web Store... không cho chạy script
   }
 }
 
-// Gửi lệnh: hỏi trạng thái ở khung chính rồi phát lệnh start/stop rõ ràng cho mọi khung,
-// tránh việc mỗi iframe tự "toggle" lệch nhau.
+// Gửi lệnh: hỏi trạng thái ở khung chính rồi phát lệnh start/stop rõ ràng cho mọi khung.
 async function sendToTab(tabId, msg) {
   if (!(await ensureInjected(tabId))) return null;
   if (msg.type === "toggle") {
@@ -131,7 +188,7 @@ async function sendToTab(tabId, msg) {
     msg = st && st.enabled ? { type: "stop" } : { type: "start", tl: target };
   }
   if (msg.type === "translateSelection") return chrome.tabs.sendMessage(tabId, msg).catch(() => null);
-  chrome.tabs.sendMessage(tabId, msg).catch(() => {}); // broadcast tới mọi frame
+  chrome.tabs.sendMessage(tabId, msg).catch(() => {});
   return chrome.tabs.sendMessage(tabId, { type: "status" }, { frameId: 0 }).catch(() => null);
 }
 
