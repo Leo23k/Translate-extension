@@ -97,7 +97,7 @@ async function microsoft(texts, tl, key, region) {
 }
 
 // ---------------- Điều phối ----------------
-let settings = { provider: "google", deeplKey: "", msKey: "", msRegion: "" };
+let settings = { provider: "microsoft", deeplKey: "", msKey: "", msRegion: "" };
 chrome.storage.sync.get(settings, (s) => { settings = s; });
 chrome.storage.onChanged.addListener((ch) => {
   for (const k of Object.keys(settings)) if (ch[k]) settings[k] = ch[k].newValue;
@@ -109,8 +109,43 @@ async function callProvider(provider, texts, tl, fast) {
   return google(texts, tl, fast);
 }
 
-async function translate(texts, tl, { useProvider = false, fast = false } = {}) {
-  const provider = useProvider ? settings.provider : "google";
+// Khi DeepL/Microsoft hết hạn mức hoặc lỗi key: tạm khoá, chuyển sang Google cho tới khi hết hạn khoá.
+// 403 = hết hạn mức tháng -> khoá tới đầu tháng sau; 429 = vượt giới hạn/phút -> khoá 60 giây;
+// 401 = sai key -> khoá cho tới khi đổi key. Lỗi mạng khác -> khoá 30 giây.
+let blocked = { provider: "", until: 0, reason: "" };
+chrome.storage.local.get({ ptBlocked: blocked }, (s) => { blocked = s.ptBlocked; });
+
+function nextMonthUTC() {
+  const d = new Date();
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1);
+}
+
+function blockProvider(provider, err) {
+  const st = err && err.status;
+  let until, reason;
+  if (st === 403) { until = nextMonthUTC(); reason = "quota"; }
+  else if (st === 429) { until = Date.now() + 60000; reason = "rate"; }
+  else if (st === 401) { until = Infinity; reason = "key"; }
+  else { until = Date.now() + 30000; reason = "error"; }
+  blocked = { provider, until: until === Infinity ? 8.64e15 : until, reason };
+  chrome.storage.local.set({ ptBlocked: blocked });
+}
+
+function isBlocked(provider) {
+  return blocked.provider === provider && Date.now() < blocked.until;
+}
+
+chrome.storage.onChanged.addListener((ch, area) => {
+  if (area === "sync" && (ch.msKey || ch.msRegion || ch.deeplKey || ch.provider)) {
+    blocked = { provider: "", until: 0, reason: "" };
+    chrome.storage.local.set({ ptBlocked: blocked });
+  }
+});
+
+async function translate(texts, tl, { fast = false } = {}) {
+  let provider = settings.provider;
+  const hasKey = (provider === "microsoft" && settings.msKey) || (provider === "deepl" && settings.deeplKey);
+  if (!hasKey || isBlocked(provider)) provider = "google";
   const prefix = provider + "\u0001" + tl + "\u0001";
   const result = new Array(texts.length);
   const missIdx = [];
@@ -124,7 +159,10 @@ async function translate(texts, tl, { useProvider = false, fast = false } = {}) 
     try { out = await callProvider(provider, miss, tl, fast); }
     catch (e) {
       if (provider === "google") out = [];
-      else { try { out = await google(miss, tl, fast); } catch { out = []; } } // DeepL/MS lỗi -> Google
+      else { // DeepL/MS lỗi hoặc hết hạn mức -> khoá tạm và dùng Google
+        blockProvider(provider, e);
+        try { out = await google(miss, tl, fast); } catch { out = []; }
+      }
     }
     missIdx.forEach((i, j) => {
       const v = out[j];
@@ -144,14 +182,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === "translateChat") { // dịch chat: trả về [{t, src}]
-    translate(msg.texts, msg.tl, { useProvider: true, fast: true })
+    translate(msg.texts, msg.tl, { fast: true })
       .then((r) => sendResponse({ ok: true, result: r }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
   }
   if (msg.type === "testProvider") {
     chrome.storage.sync.get(settings).then((s) => { settings = s; return callProvider(msg.provider, ["Hello, how are you?"], "vi", true); })
-      .then((r) => sendResponse({ ok: true, result: r[0] && r[0].t }))
+      .then((r) => sendResponse({ ok: true, result: r[0] && r[0].t, blocked: isBlocked(msg.provider) ? blocked.reason : "" }))
       .catch((e) => sendResponse({ ok: false, error: String(e.message || e) }));
     return true;
   }

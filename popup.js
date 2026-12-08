@@ -65,12 +65,19 @@ function testProvider() {
   testTimer = setTimeout(async () => {
     const r = await chrome.runtime.sendMessage({ type: "testProvider", provider: prov.value }).catch(() => null);
     if (r && r.ok) { provStatus.className = "hint ok"; provStatus.textContent = "✓ Key hoạt động: " + r.result; }
-    else { provStatus.className = "hint bad"; provStatus.textContent = "✗ Key lỗi (" + ((r && r.error) || "không rõ") + "), đang tạm dùng Google Dịch."; }
+    else {
+      const e = (r && r.error) || "";
+      provStatus.className = "hint bad";
+      provStatus.textContent = /403/.test(e) ? "Đã hết hạn mức miễn phí tháng này: đang dùng Google Dịch, đầu tháng sau tự dùng lại."
+        : /401/.test(e) ? "✗ Key hoặc region sai: đang tạm dùng Google Dịch."
+        : /429/.test(e) ? "Đang vượt giới hạn mỗi phút: tạm dùng Google Dịch khoảng 1 phút."
+        : "✗ Lỗi (" + (e || "không rõ") + "): đang tạm dùng Google Dịch.";
+    }
   }, 400);
 }
 
 (async () => {
-  const c = await chrome.storage.sync.get({ chatEnabled: true, chatMode: "below", provider: "google", deeplKey: "", msKey: "", msRegion: "" });
+  const c = await chrome.storage.sync.get({ chatEnabled: true, chatMode: "below", provider: "microsoft", deeplKey: "", msKey: "", msRegion: "" });
   $("chatEnabled").checked = c.chatEnabled;
   $("chatMode").value = c.chatMode;
   prov.value = c.provider;
