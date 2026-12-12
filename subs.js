@@ -2,8 +2,10 @@
 // Lấy phụ đề từ DOM của trình phát (YouTube, Bilibili, Netflix...) hoặc từ <track> HTML5,
 // dịch sang ngôn ngữ đích, hiện lên video và đọc bằng Kokoro tiếng Việt (offscreen).
 (() => {
-  if (window.__ptSubsLoaded === chrome.runtime.id) return;
+  if (window.__ptSubsLoaded === chrome.runtime.id && window.__ptSubsAlive && window.__ptSubsAlive()) return;
+  if (window.__ptSubsKill) { try { window.__ptSubsKill(); } catch {} }
   window.__ptSubsLoaded = chrome.runtime.id;
+  window.__ptSubsAlive = () => { try { return !!chrome.runtime.id; } catch { return false; } };
 
   // Phần tử chứa chữ phụ đề của từng nền tảng. Lấy textContent của các phần tử khớp, nối lại.
   const SITES = [
@@ -26,7 +28,7 @@
   const SEL = site ? site.sel : GENERIC;
   const ROLLING = !!(site && site.rolling);
 
-  let cfg = { subEnabled: false, subTts: true, subShow: true, subHideOrig: true, subVoice: 0, subRate: 1.1, subDuck: 0.35, target: "vi" };
+  let cfg = { subEnabled: false, subTts: true, subShow: true, subHideOrig: true, subVoice: 0, subRate: 1.1, subDuck: 0.5, target: "vi" };
   let running = false, timer = null, lastRaw = "", rawSince = 0, lastHandled = "", lastSpokenWords = [];
   let overlay = null, overlayHost = null, seq = 0, shownSeq = 0;
   const trCache = new Map(); // text -> Promise<{t, src}>
@@ -68,8 +70,12 @@
     let p = trCache.get(text);
     if (!p) {
       p = chrome.runtime.sendMessage({ type: "translateChat", texts: [text], tl: cfg.target })
-        .then((r) => (r && r.ok && r.result[0]) || { t: text, src: "" })
-        .catch(() => ({ t: text, src: "" }));
+        .then((r) => {
+          const v = r && r.ok && r.result[0];
+          if (!v) throw new Error("dịch lỗi");
+          return v;
+        })
+        .catch(() => { trCache.delete(text); return { t: text, src: "", failed: true }; }); // không lưu lỗi vào cache
       trCache.set(text, p);
       if (trCache.size > 300) trCache.delete(trCache.keys().next().value);
     }
@@ -111,7 +117,10 @@
   async function handle(part, display) {
     const my = ++seq;
     const base = cfg.target.split("-")[0];
-    const [rPart, rDisp] = await Promise.all([translate(part), display === part ? null : translate(display)]);
+    let [rPart, rDisp] = await Promise.all([translate(part), display === part ? null : translate(display)]);
+    if (rPart.failed) rPart = await translate(part); // lỗi tạm thời: thử lại ngay một lần
+    if (rPart.failed || my < shownSeq) return;       // vẫn lỗi: bỏ câu này, không đọc chữ gốc sai giọng
+    if (rDisp && rDisp.failed) rDisp = null;
     if (my < shownSeq) return; // đã có phụ đề mới hơn
     const same = rPart.src && rPart.src.split("-")[0] === base;
     const spoken = same ? part : rPart.t;
@@ -125,10 +134,13 @@
     if (v && v.paused) return;
     const rate = cfg.subRate * (v ? Math.min(2, Math.max(0.5, v.playbackRate || 1)) : 1);
     if (base === "vi") {
-      chrome.runtime.sendMessage({ type: "subTts", op: "speak", text, voice: cfg.subVoice, rate }).catch(() => {});
+      chrome.runtime.sendMessage({ type: "subTts", op: "speak", text, voice: cfg.subVoice, rate })
+        .then((r) => { if (r && r.ms > 0) duckFor(r.ms); }).catch(() => {});
     } else if ("speechSynthesis" in window) {
       const u = new SpeechSynthesisUtterance(text);
       u.lang = cfg.target; u.rate = rate;
+      u.onstart = () => duckFor(60000);
+      u.onend = u.onerror = () => { if (!speechSynthesis.speaking) duckFor(0); };
       if (speechSynthesis.speaking && speechSynthesis.pending) speechSynthesis.cancel();
       speechSynthesis.speak(u);
     }
@@ -171,27 +183,36 @@
     overlay.hidden = !text;
   }
 
+  // Chỉ giảm âm lượng video trong lúc đang đọc; đọc xong thì trả lại như cũ.
+  let unduckTimer = null;
+  function duckFor(ms) {
+    clearTimeout(unduckTimer);
+    if (ms > 0) { duck(true); unduckTimer = setTimeout(() => duck(false), ms + 250); }
+    else duck(false);
+  }
   function duck(on) {
     for (const v of document.querySelectorAll("video")) {
-      if (on && cfg.subTts && cfg.subDuck < 1) {
-        if (!ducked.has(v)) { ducked.set(v, v.volume); v.volume = v.volume * cfg.subDuck; }
-      } else if (ducked.has(v)) { v.volume = ducked.get(v); ducked.delete(v); }
+      if (on && running && cfg.subTts && cfg.subDuck < 1) {
+        if (!ducked.has(v)) { const orig = v.volume, set = orig * cfg.subDuck; ducked.set(v, { orig, set }); v.volume = set; }
+      } else if (ducked.has(v)) {
+        const { orig, set } = ducked.get(v);
+        ducked.delete(v);
+        if (Math.abs(v.volume - set) < 0.01) v.volume = orig; // người dùng tự chỉnh âm lượng trong lúc đọc -> giữ nguyên
+      }
     }
   }
 
   function onMediaEvent(e) {
     if (!running || e.target.tagName !== "VIDEO") return;
-    if (e.type === "pause" || e.type === "seeking") { stopSpeech(); lastSpokenWords = []; lastHandled = ""; }
-    if (e.type === "play" || e.type === "loadedmetadata") duck(true);
+    if (e.type === "pause" || e.type === "seeking") { stopSpeech(); duckFor(0); lastSpokenWords = []; lastHandled = ""; }
   }
 
   function start() {
     if (running) return;
     running = true;
     document.documentElement.classList.toggle("pt-sub-hide", cfg.subHideOrig && cfg.subShow);
-    ["pause", "seeking", "play", "loadedmetadata"].forEach((t) => document.addEventListener(t, onMediaEvent, true));
+    ["pause", "seeking"].forEach((t) => document.addEventListener(t, onMediaEvent, true));
     if (cfg.subTts && cfg.target.split("-")[0] === "vi") chrome.runtime.sendMessage({ type: "subTts", op: "warm" }).catch(() => {});
-    duck(true);
     timer = setInterval(tick, 80);
   }
 
@@ -199,11 +220,11 @@
     if (!running) return;
     running = false;
     clearInterval(timer);
-    ["pause", "seeking", "play", "loadedmetadata"].forEach((t) => document.removeEventListener(t, onMediaEvent, true));
+    ["pause", "seeking"].forEach((t) => document.removeEventListener(t, onMediaEvent, true));
     document.documentElement.classList.remove("pt-sub-hide");
     overlay?.remove(); overlay = null;
     lastRaw = lastHandled = ""; lastSpokenWords = [];
-    duck(false);
+    clearTimeout(unduckTimer); duck(false);
     try { stopSpeech(); } catch {}
   }
 
@@ -224,5 +245,9 @@ html.pt-sub-hide video::cue { color: transparent !important; background: transpa
     for (const k in ch) if (k in cfg) { cfg[k] = ch[k].newValue; changed = true; }
     if (changed) { trCache.clear(); apply(); }
   });
+  chrome.runtime.onMessage.addListener((m) => {
+    if (m && m.type === "ttsEnds" && running) duckFor(m.ms);
+  });
+  window.__ptSubsKill = stop;
   init();
 })();

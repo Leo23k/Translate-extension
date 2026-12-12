@@ -60,9 +60,9 @@ async function pump() {
   try {
     while (queue.length) {
       // Bị tụt lại: chỉ giữ 2 câu mới nhất để không đọc lệch xa phụ đề.
-      while (queue.length > 2) queue.shift();
+      while (queue.length > 2) queue.shift().done(0);
       const job = queue.shift();
-      if (job.gen !== gen) continue;
+      if (job.gen !== gen) { job.done(0); continue; }
       const e = await loadEngine();
       // Còn câu chờ phía sau hoặc câu trước chưa đọc xong -> đọc nhanh hơn một chút.
       const backlog = queue.length + (ctx && playingUntil > ctx.currentTime + 0.3 ? 1 : 0);
@@ -73,8 +73,11 @@ async function pump() {
         const wav = await synth(e, clause, job.voice, speed);
         if (job.gen !== gen) break;
         play(wav, job.volume, !first);
+        if (first) job.done(Math.max(0, (playingUntil - ctx.currentTime) * 1000)); // báo tab: bắt đầu đọc
         first = false;
       }
+      if (first) job.done(0);
+      else notifyEnd(job.tabId);
     }
   } catch (err) {
     console.warn("TTS lỗi:", err);
@@ -108,8 +111,16 @@ function play(wav, volume, cont = false) {
   current = src;
 }
 
+// Báo thời điểm đọc xong cả câu (để tab trả lại âm lượng video đúng lúc)
+function notifyEnd(tabId) {
+  if (tabId == null) return;
+  const ms = Math.max(0, (playingUntil - ctx.currentTime) * 1000);
+  chrome.runtime.sendMessage({ type: "ttsEnds", tabId, ms }).catch(() => {});
+}
+
 function stopAll() {
   gen++;
+  for (const j of queue) j.done(0);
   queue.length = 0;
   if (current) { try { current.stop(); } catch {} current = null; }
   if (ctx) playingUntil = ctx.currentTime;
@@ -121,8 +132,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.op === "stop") { stopAll(); sendResponse({ ok: true }); return; }
   if (msg.op === "speak" && msg.text) {
     if (msg.interrupt) stopAll();
-    queue.push({ text: msg.text, voice: msg.voice | 0, rate: msg.rate || 1, volume: msg.volume ?? 1, gen });
+    queue.push({ text: msg.text, voice: msg.voice | 0, rate: msg.rate || 1, volume: msg.volume ?? 1, gen,
+      tabId: msg.tabId, done: (ms) => sendResponse({ ok: true, ms }) });
     pump();
+    return true; // trả lời khi bắt đầu phát
   }
   sendResponse({ ok: true });
 });

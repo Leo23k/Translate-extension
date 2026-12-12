@@ -1,8 +1,11 @@
 // Dịch chat livestream: chỉ dịch tin nhắn chat, hiện bản dịch ngay dưới/cạnh tin gốc.
 // Tối ưu độ trễ: gửi gần như tức thì (gom 40ms), ưu tiên tin mới nhất, bỏ tin cũ khi chat quá nhanh.
 (() => {
-  if (window.__ptChatLoaded === chrome.runtime.id) return;
+  // Bản cũ (sau khi reload/cập nhật extension) đã chết thì tắt nó và chạy bản mới.
+  if (window.__ptChatLoaded === chrome.runtime.id && window.__ptChatAlive && window.__ptChatAlive()) return;
+  if (window.__ptChatKill) { try { window.__ptChatKill(); } catch {} }
   window.__ptChatLoaded = chrome.runtime.id;
+  window.__ptChatAlive = () => { try { return !!chrome.runtime.id; } catch { return false; } };
 
   // Mỗi nền tảng: host + selector phần NỘI DUNG tin nhắn (không gồm tên người gửi)
   const SITES = [
@@ -84,12 +87,23 @@
     try {
       chrome.runtime.sendMessage({ type: "translateChat", texts, tl }, (resp) => {
         active--;
-        if (chrome.runtime.lastError || !resp || !resp.ok) { flush(); return; }
-        const map = new Map(texts.map((t, i) => [t, resp.result[i]]));
-        for (const { el, text } of batch) render(el, text, map.get(text), tl);
+        const ok = !chrome.runtime.lastError && resp && resp.ok;
+        const map = new Map(ok ? texts.map((t, i) => [t, resp.result[i]]) : []);
+        const retry = [];
+        for (const b of batch) {
+          const r = map.get(b.text);
+          if (r) render(b.el, b.text, r, tl);
+          else if ((b.tries || 0) < 2) { b.tries = (b.tries || 0) + 1; retry.push(b); }
+        }
+        // Lỗi tạm thời: thử lại 1 lần sau 1s (chỉ tin còn trên màn hình)
+        if (retry.length) setTimeout(() => {
+          if (!running || cfg.target !== tl) return;
+          queue.push(...retry.filter((b) => b.el.isConnected));
+          if (!timer) timer = setTimeout(flush, FLUSH_MS);
+        }, 1000);
         flush();
       });
-    } catch { active--; stop(); } // extension bị reload
+    } catch { active--; if (!window.__ptChatAlive()) stop(); } // extension bị reload
   }
 
   // ---------- Hiển thị ----------
@@ -189,4 +203,5 @@
     if (ch.provider || ch.deeplKey || ch.msKey) changed = true;
     if (changed) apply();
   });
+  window.__ptChatKill = stop;
 })();

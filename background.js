@@ -204,23 +204,39 @@ function ensureOffscreen() {
     if (!has) await chrome.offscreen.createDocument({
       url: "offscreen.html", reasons: ["AUDIO_PLAYBACK"],
       justification: "Đọc phụ đề bằng giọng Kokoro tiếng Việt",
-    });
+    }).catch((e) => { if (!/single offscreen/i.test(String(e))) throw e; }); // đã có sẵn -> dùng luôn
   })();
   offscreenReady.catch(() => { offscreenReady = null; });
   return offscreenReady;
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.type === "ttsEnds") { // offscreen -> tab: thời gian còn đọc
+    chrome.tabs.sendMessage(msg.tabId, msg).catch(() => {});
+    return;
+  }
   if (!msg || msg.type !== "subTts") return;
   ensureOffscreen()
-    .then(() => chrome.runtime.sendMessage({ ...msg, type: "tts" }))
+    .then(() => chrome.runtime.sendMessage({ ...msg, type: "tts", tabId: sender.tab && sender.tab.id }))
     .then((r) => sendResponse(r || { ok: true }))
     .catch((e) => { offscreenReady = null; sendResponse({ ok: false, error: String(e) }); });
   return true;
 });
 
 // ---------------- Menu chuột phải / phím tắt ----------------
+// Sau khi cài/cập nhật/reload extension, script cũ trong các tab đang mở đã "chết":
+// nạp lại ngay để không phải tải lại trang.
+async function reinjectAll() {
+  const tabs = await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] }).catch(() => []);
+  for (const t of tabs) {
+    if (t.discarded) continue;
+    chrome.scripting.insertCSS({ target: { tabId: t.id, allFrames: true }, files: ["content.css"] }).catch(() => {});
+    chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, files: ["content.js", "chat.js", "subs.js"] }).catch(() => {});
+  }
+}
+
 chrome.runtime.onInstalled.addListener(() => {
+  reinjectAll();
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({ id: "pt-page", title: "Dịch / khôi phục trang này", contexts: ["page", "frame"] });
     chrome.contextMenus.create({ id: "pt-sel", title: "Dịch đoạn đã chọn", contexts: ["selection"] });

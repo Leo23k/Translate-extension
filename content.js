@@ -77,12 +77,20 @@
       sendTranslate(batch.map((e) => e[0]), lang)
         .then((res) => {
           if (!enabled || lang !== target) return;
-          batch.forEach(([text, applies], i) => {
+          const failed = [];
+          batch.forEach((e, i) => {
+            const [text, applies] = e;
             const tr = res && res[i];
-            if (typeof tr !== "string") return;
+            if (typeof tr !== "string") { failed.push(e); return; }
             memo.set(text, tr);
             applies.forEach((fn) => { try { fn(tr); } catch {} });
           });
+          // Lỗi mạng / dịch vụ tạm từ chối: thử lại sau (1.5s, 3s, 6s, 12s) thay vì bỏ qua vĩnh viễn.
+          const tries = (batch.tries || 0) + 1;
+          if (failed.length && tries <= 4 && __ptAlive()) {
+            failed.tries = tries;
+            setTimeout(() => { if (enabled && lang === target) { queue.push(failed); pump(); } }, 1500 * 2 ** (tries - 1));
+          }
         })
         .finally(() => { active--; pump(); });
     }
@@ -95,7 +103,7 @@
           if (chrome.runtime.lastError || !resp || !resp.ok) return resolve(null);
           resolve(resp.result);
         });
-      } catch { stop(); resolve(null); } // extension bị reload -> context invalid, dừng script cũ
+      } catch { if (!__ptAlive()) stop(); resolve(null); } // extension bị reload -> context invalid, dừng script cũ
     });
   }
 

@@ -97,7 +97,7 @@ for (const id of ["deeplKey", "msKey", "msRegion"]) {
 
 // ---------- Phụ đề video ----------
 (async () => {
-  const s = await chrome.storage.sync.get({ subEnabled: false, subTts: true, subHideOrig: true, subVoice: 0, subRate: 1.1, subDuck: 0.35 });
+  const s = await chrome.storage.sync.get({ subEnabled: false, subTts: true, subHideOrig: true, subVoice: 0, subRate: 1.1, subDuck: 0.5 });
   $("subEnabled").checked = s.subEnabled;
   $("subTts").checked = s.subTts;
   $("subHideOrig").checked = s.subHideOrig;
