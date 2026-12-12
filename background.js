@@ -195,6 +195,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 });
 
+// ---------------- TTS phụ đề (offscreen document chạy Kokoro) ----------------
+let offscreenReady = null;
+function ensureOffscreen() {
+  if (offscreenReady) return offscreenReady;
+  offscreenReady = (async () => {
+    const has = await chrome.offscreen.hasDocument?.().catch(() => false);
+    if (!has) await chrome.offscreen.createDocument({
+      url: "offscreen.html", reasons: ["AUDIO_PLAYBACK"],
+      justification: "Đọc phụ đề bằng giọng Kokoro tiếng Việt",
+    });
+  })();
+  offscreenReady.catch(() => { offscreenReady = null; });
+  return offscreenReady;
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || msg.type !== "subTts") return;
+  ensureOffscreen()
+    .then(() => chrome.runtime.sendMessage({ ...msg, type: "tts" }))
+    .then((r) => sendResponse(r || { ok: true }))
+    .catch((e) => { offscreenReady = null; sendResponse({ ok: false, error: String(e) }); });
+  return true;
+});
+
 // ---------------- Menu chuột phải / phím tắt ----------------
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
@@ -211,7 +235,7 @@ async function ensureInjected(tabId) {
   } catch {
     try {
       await chrome.scripting.insertCSS({ target: { tabId, allFrames: true }, files: ["content.css"] });
-      await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["content.js", "chat.js"] });
+      await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["content.js", "chat.js", "subs.js"] });
       return true;
     } catch { return false; } // trang chrome://, Web Store... không cho chạy script
   }
@@ -244,6 +268,11 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 });
 
 chrome.commands.onCommand.addListener(async (cmd) => {
+  if (cmd === "toggle-subs") {
+    const { subEnabled } = await chrome.storage.sync.get({ subEnabled: false });
+    chrome.storage.sync.set({ subEnabled: !subEnabled });
+    return;
+  }
   if (cmd !== "toggle-translate") return;
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab) sendToTab(tab.id, { type: "toggle" });

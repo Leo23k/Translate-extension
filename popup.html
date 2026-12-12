@@ -39,7 +39,21 @@
     <option value="below">Bản dịch dưới tin gốc</option>
     <option value="replace">Thay tin gốc (rê chuột xem gốc)</option>
   </select>
-  <label for="provider">Dịch vụ dịch (cho cả trang và chat)</label>
+  <h2>Phụ đề video (dịch + đọc)</h2>
+  <div class="row"><input type="checkbox" id="subEnabled"><span>Dịch phụ đề video (Bilibili, YouTube, Netflix…) — Alt+S</span></div>
+  <div class="row"><input type="checkbox" id="subTts"><span>Đọc phụ đề (giọng Kokoro tiếng Việt, chạy trong máy)</span></div>
+  <div class="row"><input type="checkbox" id="subHideOrig"><span>Ẩn phụ đề gốc</span></div>
+  <label for="subVoice">Giọng đọc</label>
+  <select id="subVoice">
+    <option value="0">Nữ (Diễm Trinh)</option>
+    <option value="1">Nam (Đức Duy)</option>
+  </select>
+  <label for="subRate">Tốc độ đọc: <b id="subRateVal"></b></label>
+  <input type="range" id="subRate" min="0.8" max="1.6" step="0.05" style="width:100%">
+  <label for="subDuck">Âm lượng video khi đọc: <b id="subDuckVal"></b></label>
+  <input type="range" id="subDuck" min="0" max="1" step="0.05" style="width:100%">
+
+  <label for="provider">Dịch vụ dịch (cho trang, chat và phụ đề)</label>
   <select id="provider">
     <option value="microsoft">Microsoft Translator Free (2 triệu ký tự/tháng, hết thì dùng Google)</option>
     <option value="google">Google Dịch (không cần key)</option>

@@ -14,3 +14,21 @@ Extension Chrome dịch toàn bộ chữ trên trang web sang ngôn ngữ đích
 1. Tải file `.zip` ở mục **Releases** và giải nén (hoặc clone repo này).
 2. Mở `chrome://extensions`, bật **Developer mode**.
 3. Bấm **Load unpacked** và chọn thư mục extension.
+
+## Dịch + đọc phụ đề video (1.3.0)
+
+Chức năng riêng, không phụ thuộc "Dịch trang". Bật trong popup mục **Phụ đề video**, hoặc nhấn **Alt+S**.
+
+- Lấy phụ đề trên Bilibili, YouTube, Netflix, Prime Video, Disney+, iQIYI, WeTV, Youku, Viki, Viu, cùng các trình phát video.js, JW Player, Plyr và `<track>` HTML5.
+- Dịch phụ đề sang ngôn ngữ đích rồi hiện bản dịch lên video (có thể ẩn phụ đề gốc).
+- Đọc phụ đề bằng **Kokoro-Vietnamese-Lite** (ONNX 9 MB, chạy trong máy qua WASM, không cần server). Có 2 giọng: nữ và nam.
+  Nếu phụ đề đã là tiếng Việt thì đọc luôn, không dịch.
+- Giữ sát thời gian thực:
+  - Phụ đề được dịch ngay khi vừa xuất hiện.
+  - Câu được tách theo dấu phẩy để đoạn đầu phát ngay.
+  - Khi bị chậm, giọng đọc nhanh dần lên và bỏ qua câu cũ.
+  - Khi video tạm dừng hoặc tua thì ngừng đọc.
+  - Âm lượng video tự giảm khi đang đọc.
+- **Không đọc được phụ đề cứng** (chữ in sẵn vào hình video), vì đó là điểm ảnh chứ không phải chữ. Phụ đề CC của Bilibili cần đăng nhập mới hiện.
+
+Bản quyền: model [Kokoro-Vietnamese-Lite](https://huggingface.co/loanhviet/Kokoro-Vietnamese-Lite) (Apache-2.0), từ điển [SEA-G2P](https://github.com/pnnbao97/sea-g2p) (Apache-2.0) và onnxruntime-web (MIT), xem thư mục `tts/`.

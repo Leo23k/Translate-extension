@@ -1,0 +1,228 @@
+// Dịch + đọc phụ đề video (tách riêng với dịch trang và dịch chat).
+// Lấy phụ đề từ DOM của trình phát (YouTube, Bilibili, Netflix...) hoặc từ <track> HTML5,
+// dịch sang ngôn ngữ đích, hiện lên video và đọc bằng Kokoro tiếng Việt (offscreen).
+(() => {
+  if (window.__ptSubsLoaded === chrome.runtime.id) return;
+  window.__ptSubsLoaded = chrome.runtime.id;
+
+  // Phần tử chứa chữ phụ đề của từng nền tảng. Lấy textContent của các phần tử khớp, nối lại.
+  const SITES = [
+    { host: /(^|\.)youtube\.com$/, sel: ".ytp-caption-window-container .ytp-caption-segment", rolling: true },
+    { host: /(^|\.)bilibili\.com$/, sel: ".bpx-player-subtitle-panel-text, .bili-subtitle-x-subtitle-panel-text, .bilibili-player-video-subtitle .subtitle-item-text" },
+    { host: /(^|\.)netflix\.com$/, sel: ".player-timedtext-text-container" },
+    { host: /(^|\.)(primevideo|amazon)\.[a-z.]+$/, sel: ".atvwebplayersdk-captions-text" },
+    { host: /(^|\.)disneyplus\.com$/, sel: ".dss-subtitle-renderer-line" },
+    { host: /(^|\.)iq\.com$|(^|\.)iqiyi\.com$/, sel: ".iqp-subtitle, [class*='subtitle-text']" },
+    { host: /(^|\.)viki\.com$/, sel: ".vjs-text-track-display" },
+    { host: /(^|\.)viu\.com$/, sel: ".vjs-text-track-display, .subtitle" },
+    { host: /(^|\.)wetv\.vip$|(^|\.)v\.qq\.com$/, sel: ".txp_subtitle, [class*='subtitle']" },
+    { host: /(^|\.)youku\.com$/, sel: "#subtitle, .subtitle-text" },
+    { host: /(^|\.)twitter\.com$|(^|\.)x\.com$/, sel: "[data-testid='videoPlayer'] [dir='auto'][style*='caption']" },
+  ];
+  // Dùng chung cho trang khác: video.js, JW Player, Plyr, MediaElement, HTML5 <track> hiển thị bằng ::cue
+  const GENERIC = ".vjs-text-track-display div div, .jw-text-track-cue, .plyr__caption, .mejs__captions-text, .shaka-text-container span";
+
+  const site = SITES.find((s) => s.host.test(location.hostname));
+  const SEL = site ? site.sel : GENERIC;
+  const ROLLING = !!(site && site.rolling);
+
+  let cfg = { subEnabled: false, subTts: true, subShow: true, subHideOrig: true, subVoice: 0, subRate: 1.1, subDuck: 0.35, target: "vi" };
+  let running = false, timer = null, lastRaw = "", rawSince = 0, lastHandled = "", lastSpokenWords = [];
+  let overlay = null, overlayHost = null, seq = 0, shownSeq = 0;
+  const trCache = new Map(); // text -> Promise<{t, src}>
+  const ducked = new WeakMap();
+
+  const alive = () => { try { return !!chrome.runtime.id; } catch { return false; } };
+  const norm = (s) => s.replace(/\s+/g, " ").trim();
+
+  function readSubs() {
+    const els = document.querySelectorAll(SEL);
+    let txt = "";
+    for (const el of els) {
+      if (el.closest(".pt-sub-overlay")) continue;
+      const t = el.innerText || el.textContent || "";
+      if (t.trim()) txt += (txt ? " " : "") + t;
+    }
+    if (txt) return norm(txt);
+    // HTML5 <track>: đọc cue đang hiện
+    for (const v of document.querySelectorAll("video")) {
+      for (const tr of v.textTracks || []) {
+        if ((tr.mode === "showing" || tr.mode === "hidden") && tr.activeCues && tr.activeCues.length) {
+          return norm(Array.from(tr.activeCues, (c) => (c.text || "").replace(/<[^>]+>/g, "")).join(" "));
+        }
+      }
+    }
+    return "";
+  }
+
+  function activeVideo() {
+    let best = null, area = 0;
+    for (const v of document.querySelectorAll("video")) {
+      const r = v.getBoundingClientRect(), a = r.width * r.height;
+      if (a > area) { area = a; best = v; }
+    }
+    return best;
+  }
+
+  function translate(text) {
+    let p = trCache.get(text);
+    if (!p) {
+      p = chrome.runtime.sendMessage({ type: "translateChat", texts: [text], tl: cfg.target })
+        .then((r) => (r && r.ok && r.result[0]) || { t: text, src: "" })
+        .catch(() => ({ t: text, src: "" }));
+      trCache.set(text, p);
+      if (trCache.size > 300) trCache.delete(trCache.keys().next().value);
+    }
+    return p;
+  }
+
+  // YouTube cuộn phụ đề (dòng cũ còn trên màn hình): chỉ lấy phần chữ mới so với lần trước.
+  function newPart(text) {
+    const words = text.split(" ");
+    if (!ROLLING || !lastSpokenWords.length) return text;
+    const prev = lastSpokenWords;
+    for (let k = Math.min(prev.length, words.length); k > 0; k--) {
+      let ok = true;
+      for (let i = 0; i < k; i++) if (prev[prev.length - k + i] !== words[i]) { ok = false; break; }
+      if (ok) return words.slice(k).join(" ");
+    }
+    return text;
+  }
+
+  function tick() {
+    if (!alive()) return stop();
+    if (!document.querySelector("video")) return; // khung không có video
+    const raw = readSubs();
+    const now = performance.now();
+    if (raw !== lastRaw) {
+      lastRaw = raw; rawSince = now;
+      if (raw && cfg.target) translate(newPart(raw)); // dịch trước khi phụ đề ổn định -> đỡ trễ
+      if (!raw) showText("", ++seq);
+      return;
+    }
+    // Đợi phụ đề đứng yên một chút (YouTube hiện từng từ nên đợi lâu hơn).
+    if (!raw || raw === lastHandled || now - rawSince < (ROLLING ? 450 : 60)) return;
+    lastHandled = raw;
+    const part = newPart(raw);
+    lastSpokenWords = raw.split(" ");
+    if (part.replace(/[\s\p{P}\p{S}]/gu, "").length) handle(part, ROLLING ? raw : part);
+  }
+
+  async function handle(part, display) {
+    const my = ++seq;
+    const base = cfg.target.split("-")[0];
+    const [rPart, rDisp] = await Promise.all([translate(part), display === part ? null : translate(display)]);
+    if (my < shownSeq) return; // đã có phụ đề mới hơn
+    const same = rPart.src && rPart.src.split("-")[0] === base;
+    const spoken = same ? part : rPart.t;
+    showText(same ? "" : (rDisp || rPart).t, my);
+    speak(spoken, base);
+  }
+
+  function speak(text, base) {
+    if (!cfg.subTts || !text) return;
+    const v = activeVideo();
+    if (v && v.paused) return;
+    const rate = cfg.subRate * (v ? Math.min(2, Math.max(0.5, v.playbackRate || 1)) : 1);
+    if (base === "vi") {
+      chrome.runtime.sendMessage({ type: "subTts", op: "speak", text, voice: cfg.subVoice, rate }).catch(() => {});
+    } else if ("speechSynthesis" in window) {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = cfg.target; u.rate = rate;
+      if (speechSynthesis.speaking && speechSynthesis.pending) speechSynthesis.cancel();
+      speechSynthesis.speak(u);
+    }
+  }
+
+  function stopSpeech() {
+    chrome.runtime.sendMessage({ type: "subTts", op: "stop" }).catch(() => {});
+    if ("speechSynthesis" in window) speechSynthesis.cancel();
+  }
+
+  // ---------- Hiển thị ----------
+  function playerBox(v) {
+    let el = v.parentElement;
+    for (let i = 0; el && i < 6; i++, el = el.parentElement) {
+      const r = el.getBoundingClientRect(), rv = v.getBoundingClientRect();
+      if (r.width >= rv.width - 2 && r.height >= rv.height - 2 && getComputedStyle(el).position !== "static") return el;
+    }
+    return v.parentElement;
+  }
+
+  function showText(text, my) {
+    if (my < shownSeq) return;
+    shownSeq = my;
+    if (!cfg.subShow) text = "";
+    const v = activeVideo();
+    if (!v) return;
+    const host = playerBox(v);
+    if (!overlay || overlayHost !== host || !overlay.isConnected) {
+      overlay?.remove();
+      overlay = document.createElement("div");
+      overlay.className = "pt-sub-overlay notranslate";
+      overlay.setAttribute("translate", "no");
+      if (getComputedStyle(host).position === "static") host.style.position = "relative";
+      host.appendChild(overlay);
+      overlayHost = host;
+    }
+    const fs = Math.max(14, Math.min(34, v.getBoundingClientRect().height / 22));
+    overlay.style.fontSize = fs + "px";
+    overlay.textContent = text;
+    overlay.hidden = !text;
+  }
+
+  function duck(on) {
+    for (const v of document.querySelectorAll("video")) {
+      if (on && cfg.subTts && cfg.subDuck < 1) {
+        if (!ducked.has(v)) { ducked.set(v, v.volume); v.volume = v.volume * cfg.subDuck; }
+      } else if (ducked.has(v)) { v.volume = ducked.get(v); ducked.delete(v); }
+    }
+  }
+
+  function onMediaEvent(e) {
+    if (!running || e.target.tagName !== "VIDEO") return;
+    if (e.type === "pause" || e.type === "seeking") { stopSpeech(); lastSpokenWords = []; lastHandled = ""; }
+    if (e.type === "play" || e.type === "loadedmetadata") duck(true);
+  }
+
+  function start() {
+    if (running) return;
+    running = true;
+    document.documentElement.classList.toggle("pt-sub-hide", cfg.subHideOrig && cfg.subShow);
+    ["pause", "seeking", "play", "loadedmetadata"].forEach((t) => document.addEventListener(t, onMediaEvent, true));
+    if (cfg.subTts && cfg.target.split("-")[0] === "vi") chrome.runtime.sendMessage({ type: "subTts", op: "warm" }).catch(() => {});
+    duck(true);
+    timer = setInterval(tick, 80);
+  }
+
+  function stop() {
+    if (!running) return;
+    running = false;
+    clearInterval(timer);
+    ["pause", "seeking", "play", "loadedmetadata"].forEach((t) => document.removeEventListener(t, onMediaEvent, true));
+    document.documentElement.classList.remove("pt-sub-hide");
+    overlay?.remove(); overlay = null;
+    lastRaw = lastHandled = ""; lastSpokenWords = [];
+    duck(false);
+    try { stopSpeech(); } catch {}
+  }
+
+  // Ẩn phụ đề gốc khi đang hiện bản dịch
+  const style = document.createElement("style");
+  style.textContent = `html.pt-sub-hide :is(${SEL}) { opacity: 0 !important; }
+html.pt-sub-hide video::cue { color: transparent !important; background: transparent !important; }`;
+  (document.head || document.documentElement).appendChild(style);
+
+  function apply() { stop(); if (cfg.subEnabled) start(); }
+
+  function init() {
+    chrome.storage.sync.get(cfg, (s) => { cfg = s; apply(); });
+  }
+  chrome.storage.onChanged.addListener((ch, area) => {
+    if (area !== "sync" || !alive()) return;
+    let changed = false;
+    for (const k in ch) if (k in cfg) { cfg[k] = ch[k].newValue; changed = true; }
+    if (changed) { trCache.clear(); apply(); }
+  });
+  init();
+})();

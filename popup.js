@@ -94,3 +94,24 @@ prov.onchange = async () => { showKeyBoxes(); await chrome.storage.sync.set({ pr
 for (const id of ["deeplKey", "msKey", "msRegion"]) {
   $(id).onchange = async (e) => { await chrome.storage.sync.set({ [id]: e.target.value.trim() }); testProvider(); };
 }
+
+// ---------- Phụ đề video ----------
+(async () => {
+  const s = await chrome.storage.sync.get({ subEnabled: false, subTts: true, subHideOrig: true, subVoice: 0, subRate: 1.1, subDuck: 0.35 });
+  $("subEnabled").checked = s.subEnabled;
+  $("subTts").checked = s.subTts;
+  $("subHideOrig").checked = s.subHideOrig;
+  $("subVoice").value = String(s.subVoice);
+  $("subRate").value = s.subRate; $("subRateVal").textContent = s.subRate + "×";
+  $("subDuck").value = s.subDuck; $("subDuckVal").textContent = Math.round(s.subDuck * 100) + "%";
+})();
+$("subEnabled").onchange = async (e) => {
+  if (e.target.checked && tab) await send({ type: "status" }); // nạp script vào tab mở từ trước
+  chrome.storage.sync.set({ subEnabled: e.target.checked });
+};
+for (const id of ["subTts", "subHideOrig"]) $(id).onchange = (e) => chrome.storage.sync.set({ [id]: e.target.checked });
+$("subVoice").onchange = (e) => chrome.storage.sync.set({ subVoice: Number(e.target.value) });
+$("subRate").oninput = (e) => { $("subRateVal").textContent = e.target.value + "×"; };
+$("subRate").onchange = (e) => chrome.storage.sync.set({ subRate: Number(e.target.value) });
+$("subDuck").oninput = (e) => { $("subDuckVal").textContent = Math.round(e.target.value * 100) + "%"; };
+$("subDuck").onchange = (e) => chrome.storage.sync.set({ subDuck: Number(e.target.value) });
