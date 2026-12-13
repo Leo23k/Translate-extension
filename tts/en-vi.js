@@ -1,0 +1,51 @@
+// Cách đọc kiểu Việt cho từ tiếng Anh/ngoại lai thông dụng (dùng cho cả 2 giọng Kokoro).
+// Model học chủ yếu trên tiếng Việt: đọc "phây búc" tự nhiên hơn nhiều so với IPA tiếng Anh "feɪsbʊk".
+// Khoá viết thường; tên nhiều từ ("black myth") cũng được.
+const EN_VI = {
+  // Mạng xã hội, nền tảng
+  "facebook": "phây búc", "youtube": "diu túp", "youtuber": "diu túp bơ", "tiktok": "tích tóc", "tiktoker": "tích tóc cơ",
+  "instagram": "in sờ ta gờ ram", "twitter": "tuýt tơ", "zalo": "da lô", "messenger": "mét sen giơ", "google": "gu gồ",
+  "gmail": "gờ meo", "email": "i meo", "website": "quép sai", "web": "quép", "online": "on lai", "offline": "óp lai",
+  "internet": "in tơ nét", "wifi": "oai phai", "bluetooth": "bờ lu túc", "app": "áp", "apple": "áp pồ", "iphone": "ai phôn",
+  "ipad": "ai pát", "macbook": "mác búc", "samsung": "sam sung", "android": "an đờ roi", "windows": "uyn đâu",
+  "microsoft": "mai cờ rô sóp", "netflix": "nét phờ lích", "spotify": "sờ pô ti phai", "discord": "đít cót", "twitch": "tuých",
+  "shopee": "sốp pi", "lazada": "la da đa", "grab": "gờ ráp", "bilibili": "bi li bi li", "douyin": "đẩu âm",
+  "weibo": "uây bô", "taobao": "tao bảo", "xiaohongshu": "tiểu hồng thư", "wechat": "uy chát", "telegram": "te le gờ ram",
+  "chatgpt": "chát gi pi ti", "openai": "âu pần ây ai", "nvidia": "en vi đi a", "intel": "in teo", "amd": "ây em đi",
+  "steam": "sờ tim", "xbox": "ích bóc", "playstation": "pờ lây sờ tây sừn", "nintendo": "nin ten đô",
+  // Game
+  "game": "ghem", "gamer": "ghem mơ", "gameplay": "ghem pờ lây", "minecraft": "mai cờ ráp", "valorant": "va lô răng",
+  "genshin": "ghen sin", "impact": "im pác", "skin": "sờ kin", "buff": "búp", "nerf": "nơ", "combo": "com bô",
+  "level": "le vồ", "boss": "bốt", "team": "tim", "rank": "ranh", "top": "tốp", "pro": "pờ rô", "noob": "nup",
+  "hack": "hách", "hacker": "hách cơ", "server": "sơ vơ", "update": "ấp đết", "patch": "pách", "mod": "mót",
+  "item": "ai tem", "map": "máp", "mission": "mi sừn", "quest": "quét", "solo": "sô lô", "mvp": "em vi pi",
+  "esports": "i sờ pọt", "faker": "phây cơ", "wukong": "ngộ không", "black myth": "hắc thần thoại",
+  // Đời sống, giải trí
+  "video": "vi đê ô", "clip": "cờ líp", "vlog": "vi lốc", "vlogger": "vi lốc gơ", "livestream": "lai sờ tờ rim",
+  "live": "lai", "stream": "sờ tờ rim", "streamer": "sờ tờ rim mơ", "idol": "ai đồ", "fan": "phan", "fans": "phan",
+  "show": "sô", "talkshow": "tóc sô", "trend": "trén", "hot": "hót", "viral": "vai rồ", "like": "lai",
+  "share": "se", "comment": "com men", "follow": "phô lô", "follower": "phô lô ơ", "view": "viu", "post": "pốt",
+  "story": "sờ to ri", "selfie": "seo phi", "camera": "ca mê ra", "photo": "phô tô", "studio": "sờ tu đi ô",
+  "music": "miu zíc", "rap": "ráp", "rapper": "ráp pơ", "remix": "ri mích", "concert": "con sớt", "mv": "em vi",
+  "ok": "ô kê", "okay": "ô kê", "hello": "hê lô", "hi": "hai", "bye": "bai", "sorry": "so ri", "thanks": "thanh",
+  "thank you": "thanh kiu", "please": "pờ li", "yes": "dét", "no": "nâu", "wow": "quao", "cool": "cun", "nice": "nai",
+  "omg": "ô em gi", "lol": "lon", "haha": "ha ha", "hihi": "hi hi", "hehe": "hê hê", "baby": "bê bi", "honey": "ha ni",
+  "crush": "cờ rắc", "date": "đết", "single": "sinh gồ", "couple": "cáp pồ", "party": "pa ti", "happy": "hép pi",
+  "birthday": "bớt đây", "style": "sờ tai", "fashion": "phe sừn", "shop": "sốp", "shopping": "sốp pinh",
+  "sale": "sêu", "voucher": "vau chơ", "ship": "síp", "shipper": "síp pơ", "order": "o đơ", "size": "sai",
+  "menu": "mê nu", "coffee": "cà phê", "pizza": "pi da", "hamburger": "ham bơ gơ", "fastfood": "phát phút",
+  "taxi": "tắc xi", "bus": "buýt", "hotel": "hô ten", "resort": "ri sọt", "tour": "tua", "visa": "vi sa",
+  "gym": "gim", "yoga": "dô ga", "spa": "sờ pa", "makeup": "mếch ấp", "skincare": "sờ kin ke", "cosplay": "cốt pờ lây",
+  "anime": "a ni mê", "manga": "man ga", "drama": "đờ ra ma", "series": "si ri", "season": "si dừn", "episode": "ép pi sốt",
+  "trailer": "trai lơ", "teaser": "ti dơ", "review": "ri viu", "reaction": "ri ác sừn", "unbox": "an bóc",
+  "unboxing": "an bóc xinh", "challenge": "chá lần", "prank": "pờ ranh", "meme": "mim", "emoji": "i mô gi",
+  // Công việc, công nghệ
+  "deadline": "đét lai", "meeting": "mít tinh", "boss": "bốt", "sếp": "sếp", "team building": "tim biu đinh",
+  "feedback": "phít bách", "check in": "chéc in", "check-in": "chéc in", "check": "chéc", "checklist": "chéc lít",
+  "marketing": "ma két tinh", "sale": "sêu", "startup": "sờ tát ấp", "ceo": "xi i âu", "manager": "ma na giơ",
+  "project": "pờ rô dếch", "plan": "pờ lan", "file": "phai", "folder": "phôn đơ", "laptop": "láp tóp", "pc": "pi xi",
+  "smartphone": "sờ mát phôn", "chip": "chíp", "gpu": "gi pi u", "cpu": "xi pi u", "ram": "ram", "ssd": "ét ét đi",
+  "usb": "u ét bi", "ai": "ây ai", "robot": "rô bốt", "code": "cốt", "coder": "cốt đơ", "data": "đa ta",
+  "password": "pát guốt", "account": "ắc cao", "login": "lốc in", "logout": "lốc ao", "download": "đao lốt",
+  "upload": "ấp lốt", "link": "linh", "click": "cờ lích", "zoom": "dum", "tag": "tách",
+};

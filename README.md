@@ -29,6 +29,10 @@ Chức năng riêng, không phụ thuộc "Dịch trang". Bật trong popup mụ
   - Khi bị chậm, giọng đọc nhanh dần lên và bỏ qua câu cũ.
   - Khi video tạm dừng hoặc tua thì ngừng đọc.
   - Âm lượng video tự giảm khi đang đọc.
+- Bắt luôn file phụ đề mà trình phát tải về (Bilibili JSON, YouTube timedtext, WebVTT/SRT) và khớp theo đồng hồ video:
+  vẫn đọc khi chuyển sang tab hoặc ứng dụng khác, và dịch trước cả file nên gần như không trễ.
+- Từ tiếng Anh thông dụng được đọc kiểu Việt cho cả 2 giọng ("video" → "vi đê ô", "Facebook" → "phây búc").
+  Danh sách nằm ở `tts/en-vi.js`. Có thể chuyển về đọc theo phát âm tiếng Anh trong popup.
 - **Không đọc được phụ đề cứng** (chữ in sẵn vào hình video), vì đó là điểm ảnh chứ không phải chữ. Phụ đề CC của Bilibili cần đăng nhập mới hiện.
 
 Bản quyền: model [Kokoro-Vietnamese-Lite](https://huggingface.co/loanhviet/Kokoro-Vietnamese-Lite) (Apache-2.0), từ điển [SEA-G2P](https://github.com/pnnbao97/sea-g2p) (Apache-2.0) và onnxruntime-web (MIT), xem thư mục `tts/`.

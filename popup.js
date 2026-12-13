@@ -97,7 +97,8 @@ for (const id of ["deeplKey", "msKey", "msRegion"]) {
 
 // ---------- Phụ đề video ----------
 (async () => {
-  const s = await chrome.storage.sync.get({ subEnabled: false, subTts: true, subHideOrig: true, subVoice: 0, subRate: 1.1, subDuck: 0.5 });
+  const s = await chrome.storage.sync.get({ subEnabled: false, subTts: true, subHideOrig: true, subVoice: 0, subRate: 1.1, subDuck: 0.5, subEnStyle: "vi" });
+  $("subEnStyle").value = s.subEnStyle;
   $("subEnabled").checked = s.subEnabled;
   $("subTts").checked = s.subTts;
   $("subHideOrig").checked = s.subHideOrig;
@@ -115,3 +116,4 @@ $("subRate").oninput = (e) => { $("subRateVal").textContent = e.target.value + "
 $("subRate").onchange = (e) => chrome.storage.sync.set({ subRate: Number(e.target.value) });
 $("subDuck").oninput = (e) => { $("subDuckVal").textContent = Math.round(e.target.value * 100) + "%"; };
 $("subDuck").onchange = (e) => chrome.storage.sync.set({ subDuck: Number(e.target.value) });
+$("subEnStyle").onchange = (e) => chrome.storage.sync.set({ subEnStyle: e.target.value });

@@ -28,7 +28,7 @@
   const SEL = site ? site.sel : GENERIC;
   const ROLLING = !!(site && site.rolling);
 
-  let cfg = { subEnabled: false, subTts: true, subShow: true, subHideOrig: true, subVoice: 0, subRate: 1.1, subDuck: 0.5, target: "vi" };
+  let cfg = { subEnabled: false, subTts: true, subShow: true, subHideOrig: true, subVoice: 0, subRate: 1.1, subDuck: 0.5, subEnStyle: "vi", target: "vi" };
   let running = false, timer = null, lastRaw = "", rawSince = 0, lastHandled = "", lastSpokenWords = [];
   let overlay = null, overlayHost = null, seq = 0, shownSeq = 0;
   const trCache = new Map(); // text -> Promise<{t, src}>
@@ -77,7 +77,7 @@
         })
         .catch(() => { trCache.delete(text); return { t: text, src: "", failed: true }; }); // không lưu lỗi vào cache
       trCache.set(text, p);
-      if (trCache.size > 300) trCache.delete(trCache.keys().next().value);
+      if (trCache.size > 3000) trCache.delete(trCache.keys().next().value);
     }
     return p;
   }
@@ -98,6 +98,7 @@
   function tick() {
     if (!alive()) return stop();
     if (!document.querySelector("video")) return; // khung không có video
+    if (cueTick()) return; // đã có file phụ đề -> không cần đọc chữ trên màn hình
     const raw = readSubs();
     const now = performance.now();
     if (raw !== lastRaw) {
@@ -134,7 +135,7 @@
     if (v && v.paused) return;
     const rate = cfg.subRate * (v ? Math.min(2, Math.max(0.5, v.playbackRate || 1)) : 1);
     if (base === "vi") {
-      chrome.runtime.sendMessage({ type: "subTts", op: "speak", text, voice: cfg.subVoice, rate })
+      chrome.runtime.sendMessage({ type: "subTts", op: "speak", text, voice: cfg.subVoice, rate, enStyle: cfg.subEnStyle })
         .then((r) => { if (r && r.ms > 0) duckFor(r.ms); }).catch(() => {});
     } else if ("speechSynthesis" in window) {
       const u = new SpeechSynthesisUtterance(text);
@@ -204,14 +205,109 @@
 
   function onMediaEvent(e) {
     if (!running || e.target.tagName !== "VIDEO") return;
-    if (e.type === "pause" || e.type === "seeking") { stopSpeech(); duckFor(0); lastSpokenWords = []; lastHandled = ""; }
+    if (e.type === "pause" || e.type === "seeking") { stopSpeech(); duckFor(0); lastSpokenWords = []; lastHandled = ""; cueIdx = -1; }
+    if (e.type === "seeked") prefetch();
   }
+
+  // ---------- Phụ đề theo file (chạy cả khi tab bị ẩn) ----------
+  // subs-hook.js bắt file phụ đề trình phát tải về; ở đây khớp theo video.currentTime.
+  let cues = null, cuesKey = "", cueIdx = -1;
+  const pageKey = (href = location.href) => {
+    const u = new URL(href);
+    return u.pathname + "|" + (u.searchParams.get("v") || "") + "|" + (u.searchParams.get("p") || "");
+  };
+  const ts = (x) => { const m = x.trim().replace(",", ".").split(":").map(Number); return m.reduce((a, b) => a * 60 + b, 0); };
+
+  function parseSubs(url, body) {
+    const out = [];
+    const t = body.trim();
+    try {
+      if (t[0] === "{") {
+        const j = JSON.parse(t);
+        if (Array.isArray(j.body)) for (const c of j.body) out.push({ s: +c.from, e: +c.to, text: c.content }); // Bilibili
+        else if (Array.isArray(j.events)) for (const ev of j.events) { // YouTube json3
+          if (!ev.segs || ev.aAppend) continue;
+          const text = ev.segs.map((x) => x.utf8 || "").join("");
+          out.push({ s: ev.tStartMs / 1000, e: (ev.tStartMs + (ev.dDurationMs || 2000)) / 1000, text });
+        }
+      } else if (t[0] === "<") { // YouTube XML (srv1/srv3)
+        const doc = new DOMParser().parseFromString(t, "text/xml");
+        for (const n of doc.querySelectorAll("text, p")) {
+          const st = n.getAttribute("start") != null ? +n.getAttribute("start") : +n.getAttribute("t") / 1000;
+          const du = n.getAttribute("dur") != null ? +n.getAttribute("dur") : +(n.getAttribute("d") || 2000) / 1000;
+          const div = document.createElement("div"); div.innerHTML = n.textContent;
+          out.push({ s: st, e: st + du, text: div.textContent });
+        }
+      } else if (/-->/.test(t)) { // WebVTT / SRT
+        for (const block of t.split(/\r?\n\r?\n/)) {
+          const m = block.match(/([\d:.,]+)\s*-->\s*([\d:.,]+)[^\n]*\n([\s\S]+)/);
+          if (m) out.push({ s: ts(m[1]), e: ts(m[2]), text: m[3].replace(/<[^>]+>/g, "") });
+        }
+      }
+    } catch { return null; }
+    const list = out.map((c) => ({ ...c, text: norm(c.text || "") }))
+      .filter((c) => c.text && isFinite(c.s) && isFinite(c.e)).sort((a, b) => a.s - b.s);
+    return list.length ? list : null;
+  }
+
+  window.addEventListener("message", (e) => {
+    if (e.source !== window || !e.data || !e.data.__ptSubs) return;
+    const list = parseSubs(e.data.url, e.data.body);
+    if (!list) return;
+    cues = list; cuesKey = pageKey(e.data.href || location.href); cueIdx = -1;
+    if (running) prefetch();
+  });
+
+  const cuesValid = () => cues && cuesKey === pageKey();
+
+  // Dịch trước các câu sắp tới theo lô (gần như hết trễ khi tới lúc đọc).
+  let prefetchBusy = false;
+  async function prefetch() {
+    if (prefetchBusy || !cuesValid()) return;
+    prefetchBusy = true;
+    try {
+      const v = activeVideo(), now = v ? v.currentTime : 0;
+      const todo = cues.filter((c) => c.e >= now - 1).map((c) => c.text).filter((t) => !trCache.has(t));
+      for (let i = 0; i < todo.length && running; i += 40) {
+        const chunk = [...new Set(todo.slice(i, i + 40))].filter((t) => !trCache.has(t));
+        if (!chunk.length) continue;
+        const req = chrome.runtime.sendMessage({ type: "translateChat", texts: chunk, tl: cfg.target }).catch(() => null);
+        chunk.forEach((t, k) => {
+          const p = req.then((r) => { const x = r && r.ok && r.result[k]; if (!x) throw 0; return x; })
+            .catch(() => { trCache.delete(t); return translate(t); }); // lỗi -> dịch lẻ lại
+          trCache.set(t, p);
+        });
+        await req;
+      }
+    } finally { prefetchBusy = false; }
+  }
+
+  function cueTick() {
+    if (!cuesValid()) return false;
+    const v = activeVideo();
+    if (!v) return true;
+    const t = v.currentTime + 0.1; // đọc sớm một chút bù thời gian tổng hợp giọng
+    let i = cueIdx >= 0 && cueIdx < cues.length && cues[cueIdx].s <= t ? cueIdx : 0;
+    while (i < cues.length - 1 && cues[i + 1].s <= t) i++;
+    const c = cues[i];
+    const on = c && c.s <= t && t < c.e;
+    if (!on) { if (cueIdx !== -1) { cueIdx = -1; showText("", ++seq); } return true; }
+    if (i === cueIdx) return true;
+    cueIdx = i;
+    if (c.text.replace(/[\s\p{P}\p{S}]/gu, "").length) handle(c.text, c.text);
+    return true;
+  }
+
+  function onTime(e) { if (running && e.target.tagName === "VIDEO" && alive()) cueTick(); }
 
   function start() {
     if (running) return;
     running = true;
     document.documentElement.classList.toggle("pt-sub-hide", cfg.subHideOrig && cfg.subShow);
-    ["pause", "seeking"].forEach((t) => document.addEventListener(t, onMediaEvent, true));
+    ["pause", "seeking", "seeked"].forEach((t) => document.addEventListener(t, onMediaEvent, true));
+    document.addEventListener("timeupdate", onTime, true); // sự kiện media vẫn chạy khi tab ẩn
+    window.postMessage({ __ptSubsWant: true }, "*");
+    prefetch();
     if (cfg.subTts && cfg.target.split("-")[0] === "vi") chrome.runtime.sendMessage({ type: "subTts", op: "warm" }).catch(() => {});
     timer = setInterval(tick, 80);
   }
@@ -220,7 +316,9 @@
     if (!running) return;
     running = false;
     clearInterval(timer);
-    ["pause", "seeking"].forEach((t) => document.removeEventListener(t, onMediaEvent, true));
+    ["pause", "seeking", "seeked"].forEach((t) => document.removeEventListener(t, onMediaEvent, true));
+    document.removeEventListener("timeupdate", onTime, true);
+    cueIdx = -1;
     document.documentElement.classList.remove("pt-sub-hide");
     overlay?.remove(); overlay = null;
     lastRaw = lastHandled = ""; lastSpokenWords = [];
@@ -243,7 +341,7 @@ html.pt-sub-hide video::cue { color: transparent !important; background: transpa
     if (area !== "sync" || !alive()) return;
     let changed = false;
     for (const k in ch) if (k in cfg) { cfg[k] = ch[k].newValue; changed = true; }
-    if (changed) { trCache.clear(); apply(); }
+    if (changed) { if (ch.target) trCache.clear(); apply(); }
   });
   chrome.runtime.onMessage.addListener((m) => {
     if (m && m.type === "ttsEnds" && running) duckFor(m.ms);

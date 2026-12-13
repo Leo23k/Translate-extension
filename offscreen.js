@@ -30,7 +30,19 @@ function loadEngine() {
   return engine;
 }
 
-async function synth(e, text, voice, speed) {
+// Đổi từ tiếng Anh thông dụng sang cách đọc kiểu Việt (cụm nhiều từ trước, rồi từ đơn).
+const EN_KEYS = Object.keys(EN_VI).sort((a, b) => b.length - a.length)
+  .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[ -]/g, "[\\s-]+"));
+const EN_RE = new RegExp(`(?<![\\p{L}\\p{N}])(${EN_KEYS.join("|")})(?![\\p{L}\\p{N}])`, "giu");
+function viStyle(text) {
+  return text.replace(EN_RE, (m) => {
+    const k = m.toLowerCase().replace(/\s+/g, " ");
+    return EN_VI[k] ?? EN_VI[k.replace(/-/g, " ")] ?? EN_VI[k.replace(/ /g, "-")] ?? m;
+  });
+}
+
+async function synth(e, text, voice, speed, enStyle = "vi") {
+  if (enStyle === "vi") text = viStyle(text);
   const { chunks } = KokoroFE.phonemizeChunks(text, e.dict, e.vocab);
   const parts = [];
   for (const c of chunks) {
@@ -70,7 +82,7 @@ async function pump() {
       // Tách theo dấu câu: đoạn đầu phát ngay khi tổng hợp xong, các đoạn sau nối tiếp.
       let first = true;
       for (const clause of clauses(job.text)) {
-        const wav = await synth(e, clause, job.voice, speed);
+        const wav = await synth(e, clause, job.voice, speed, job.enStyle);
         if (job.gen !== gen) break;
         play(wav, job.volume, !first);
         if (first) job.done(Math.max(0, (playingUntil - ctx.currentTime) * 1000)); // báo tab: bắt đầu đọc
@@ -132,7 +144,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.op === "stop") { stopAll(); sendResponse({ ok: true }); return; }
   if (msg.op === "speak" && msg.text) {
     if (msg.interrupt) stopAll();
-    queue.push({ text: msg.text, voice: msg.voice | 0, rate: msg.rate || 1, volume: msg.volume ?? 1, gen,
+    queue.push({ text: msg.text, voice: msg.voice | 0, rate: msg.rate || 1, volume: msg.volume ?? 1, enStyle: msg.enStyle || "vi", gen,
       tabId: msg.tabId, done: (ms) => sendResponse({ ok: true, ms }) });
     pump();
     return true; // trả lời khi bắt đầu phát
