@@ -7,7 +7,7 @@ let gen = 0;            // tăng mỗi lần stop -> huỷ các câu đang chờ
 const queue = [];       // [{text, voice, rate, gen}]
 let busy = false;
 let playingUntil = 0;   // ctx.currentTime khi câu đang phát kết thúc
-let current = null;     // AudioBufferSourceNode đang phát
+const live = new Set(); // mọi AudioBufferSourceNode đang phát hoặc đã xếp lịch
 
 function loadEngine() {
   if (engine) return engine;
@@ -116,11 +116,18 @@ function play(wav, volume, cont = false) {
   src.connect(g).connect(ctx.destination);
   const now = ctx.currentTime;
   // Câu cũ còn đọc dở quá 1.2s thì cắt ngang để theo kịp phụ đề mới.
-  if (!cont && current && playingUntil - now > 1.2) { try { current.stop(); } catch {} playingUntil = now; }
+  if (!cont && playingUntil - now > 1.2) { stopSources(); playingUntil = now; }
   const start = Math.max(now, playingUntil);
   src.start(start);
   playingUntil = start + buf.duration;
-  current = src;
+  live.add(src);
+  src.onended = () => live.delete(src);
+}
+
+// Một câu gồm nhiều đoạn nối tiếp: phải dừng tất cả, không chỉ đoạn xếp cuối.
+function stopSources() {
+  for (const s of live) { try { s.stop(); } catch {} }
+  live.clear();
 }
 
 // Báo thời điểm đọc xong cả câu (để tab trả lại âm lượng video đúng lúc)
@@ -134,7 +141,7 @@ function stopAll() {
   gen++;
   for (const j of queue) j.done(0);
   queue.length = 0;
-  if (current) { try { current.stop(); } catch {} current = null; }
+  stopSources();
   if (ctx) playingUntil = ctx.currentTime;
 }
 

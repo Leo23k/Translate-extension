@@ -29,7 +29,7 @@
   const ROLLING = !!(site && site.rolling);
 
   let cfg = { subEnabled: false, subTts: true, subShow: true, subHideOrig: true, subVoice: 0, subRate: 1.1, subDuck: 0.5, subEnStyle: "vi", target: "vi" };
-  let running = false, timer = null, lastRaw = "", rawSince = 0, lastHandled = "", lastSpokenWords = [];
+  let running = false, timer = null, staleRaw = "", lastRaw = "", rawSince = 0, lastHandled = "", lastSpokenWords = [];
   let overlay = null, overlayHost = null, seq = 0, shownSeq = 0;
   const trCache = new Map(); // text -> Promise<{t, src}>
   const ducked = new WeakMap();
@@ -98,17 +98,18 @@
   function tick() {
     if (!alive()) return stop();
     if (!document.querySelector("video")) return; // khung không có video
+    if (activeVideo()?.seeking) return; // đang tua: đợi tới vị trí mới
     if (cueTick()) return; // đã có file phụ đề -> không cần đọc chữ trên màn hình
     const raw = readSubs();
     const now = performance.now();
     if (raw !== lastRaw) {
-      lastRaw = raw; rawSince = now;
+      lastRaw = raw; rawSince = now; staleRaw = "";
       if (raw && cfg.target) translate(newPart(raw)); // dịch trước khi phụ đề ổn định -> đỡ trễ
       if (!raw) showText("", ++seq);
       return;
     }
     // Đợi phụ đề đứng yên một chút (YouTube hiện từng từ nên đợi lâu hơn).
-    if (!raw || raw === lastHandled || now - rawSince < (ROLLING ? 450 : 60)) return;
+    if (!raw || raw === lastHandled || raw === staleRaw || now - rawSince < (ROLLING ? 450 : 60)) return;
     lastHandled = raw;
     const part = newPart(raw);
     lastSpokenWords = raw.split(" ");
@@ -206,6 +207,10 @@
   function onMediaEvent(e) {
     if (!running || e.target.tagName !== "VIDEO") return;
     if (e.type === "pause" || e.type === "seeking") { stopSpeech(); duckFor(0); lastSpokenWords = []; lastHandled = ""; cueIdx = -1; }
+    if (e.type === "seeking") {
+      shownSeq = ++seq;   // bỏ các câu ở vị trí cũ còn đang dịch dở
+      staleRaw = lastRaw; // chữ cũ còn sót trên màn hình: không đọc lại
+    }
     if (e.type === "seeked") prefetch();
   }
 
@@ -285,7 +290,7 @@
   function cueTick() {
     if (!cuesValid()) return false;
     const v = activeVideo();
-    if (!v) return true;
+    if (!v || v.seeking) return true;
     const t = v.currentTime + 0.1; // đọc sớm một chút bù thời gian tổng hợp giọng
     let i = cueIdx >= 0 && cueIdx < cues.length && cues[cueIdx].s <= t ? cueIdx : 0;
     while (i < cues.length - 1 && cues[i + 1].s <= t) i++;
