@@ -12,7 +12,7 @@ const MAX_QUEUE = 16000 * 3; // quá 3 giây chưa xử lý thì bỏ phần cũ
 
 let seg = null, vad = null, ready = false, initPromise = null;
 let gen = 0, svRef = null;
-let queue = [], queued = 0, draining = false;
+let queue = [], queued = 0, draining = false, dropped = 0; // dropped: mẫu bỏ vì quá tải, để chỉ số mẫu vẫn khớp thời gian thật
 
 async function getModelBytes() {
   let cache = null;
@@ -67,7 +67,7 @@ async function init() {
 function makeSeg(prevBusy) {
   const myGen = gen;
   const s = new Segmenter(vad, svRef, (r) => {
-    if (myGen === gen) self.postMessage({ type: 'text', text: r.text || '', lang: r.lang || '', final: !!r.final });
+    if (myGen === gen) self.postMessage({ type: 'text', text: r.text || '', lang: r.lang || '', final: !!r.final, startSample: r.startSample | 0, endSample: r.endSample | 0 });
   });
   // đợi việc dở của Segmenter cũ xong rồi mới xoá trạng thái VAD
   s.busy = (prevBusy || Promise.resolve()).then(() => vad.reset());
@@ -80,6 +80,7 @@ async function drain() {
   try {
     while (queue.length) {
       const s = queue.shift(); queued -= s.length;
+      if (dropped) { seg.addSkip(dropped); dropped = 0; }
       await seg.push(s);
     }
   } catch (e) { /* bỏ qua lỗi từng đoạn */ }
@@ -98,10 +99,10 @@ self.onmessage = (ev) => {
   } else if (m.type === 'audio') {
     if (!ready || !m.samples) return;
     queue.push(m.samples); queued += m.samples.length;
-    while (queued > MAX_QUEUE && queue.length > 1) queued -= queue.shift().length;
+    while (queued > MAX_QUEUE && queue.length > 1) { const d = queue.shift().length; queued -= d; dropped += d; }
     drain();
   } else if (m.type === 'reset') {
-    queue = []; queued = 0;
+    queue = []; queued = 0; dropped = 0;
     if (ready) { gen++; seg = makeSeg(seg.busy); }
   }
 };

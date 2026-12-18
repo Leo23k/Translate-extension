@@ -48,3 +48,12 @@ Dành cho video/livestream **chưa có phụ đề**. Extension nghe âm thanh c
 - Khi nghe, tab vẫn có tiếng như thường. Lúc đang đọc bản dịch, âm thanh tab tự giảm theo mức "Âm lượng video lúc đang đọc".
 - Nếu trang không có thẻ video, phụ đề hiện cố định ở đáy cửa sổ.
 - Cần quyền mới `tabCapture`: Chrome sẽ hỏi lại khi cập nhật lên bản này.
+
+## Làm trễ stream (1.6.0)
+
+- Mục **Nghe & tạo phụ đề** có thanh "Làm trễ stream" (0-5 giây, mặc định 3, 0 = tắt): hình và tiếng chậm lại để extension nghe trọn câu, dịch xong rồi mới hiện phụ đề và đọc đúng lúc người xem nghe tới câu đó.
+- Mỗi câu nhận được có mốc thời gian lúc được nói; phụ đề và giọng đọc chỉ bắt đầu sau mốc đó cộng độ trễ, theo đúng thứ tự.
+- Phụ đề khớp theo thời điểm của video (không theo giờ thật): tạm dừng thì hình, tiếng và phụ đề cùng đứng, tua thì xoá phần đệm rồi trễ lại từ đầu. Câu đã ở đúng ngôn ngữ đích (vd. tiếng Việt) thì không phủ chữ lên video và giữ nguyên phụ đề gốc của trang.
+- Chỉnh độ trễ khi đang nghe: tiếng đổi ngay, hình áp dụng ở lần bắt đầu nghe kế tiếp. Trang không làm trễ được hình thì chỉ trễ tiếng.
+- Phụ đề ngắt theo nhịp nghỉ của người nói (nghỉ ~0,25 s hoặc dấu phẩy/chấm), chỉ hiện tối đa 2 dòng; câu dài tự chia khúc hiện lần lượt.
+

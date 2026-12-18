@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Page Translator",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Dịch toàn trang, dịch chat livestream, dịch và đọc phụ đề video (YouTube, Twitch, Kick, TikTok, Douyin, Bilibili...) bằng Google Dịch, DeepL hoặc Microsoft.",
   "permissions": [
     "storage",
@@ -78,6 +78,7 @@
       "js": [
         "content.js",
         "chat.js",
+        "stream-delay.js",
         "subs.js"
       ],
       "css": [
@@ -86,5 +87,6 @@
       "run_at": "document_idle",
       "all_frames": true
     }
-  ]
+  ],
+  "options_page": "options.html"
 }

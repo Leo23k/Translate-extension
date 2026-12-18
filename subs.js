@@ -28,7 +28,7 @@
   const SEL = site ? site.sel : GENERIC;
   const ROLLING = !!(site && site.rolling);
 
-  let cfg = { subEnabled: false, subTts: true, subShow: true, subHideOrig: true, subVoice: 0, subRate: 1.1, subDuck: 0.5, subEnStyle: "vi", target: "vi" };
+  let cfg = { subEnabled: false, subTts: true, subShow: true, subHideOrig: true, subVoice: 0, subRate: 1.1, subDuck: 0.5, subEnStyle: "vi", target: "vi", asrDelay: 3 };
   let running = false, timer = null, staleRaw = "", lastRaw = "", rawSince = 0, lastHandled = "", lastSpokenWords = [];
   let overlay = null, overlayHost = null, seq = 0, shownSeq = 0;
   const trCache = new Map(); // text -> Promise<{t, src}>
@@ -117,18 +117,24 @@
     if (part.replace(/[\s\p{P}\p{S}]/gu, "").length) handle(part, ROLLING ? raw : part);
   }
 
-  async function handle(part, display) {
-    const my = ++seq;
+  // Dịch một câu -> {shown, spoken, base}; null nếu dịch lỗi.
+  async function prepare(part, display) {
     const base = cfg.target.split("-")[0];
     let [rPart, rDisp] = await Promise.all([translate(part), display === part ? null : translate(display)]);
     if (rPart.failed) rPart = await translate(part); // lỗi tạm thời: thử lại ngay một lần
-    if (rPart.failed || my < shownSeq) return;       // vẫn lỗi: bỏ câu này, không đọc chữ gốc sai giọng
+    if (rPart.failed) return null;                   // vẫn lỗi: bỏ câu này, không đọc chữ gốc sai giọng
     if (rDisp && rDisp.failed) rDisp = null;
-    if (my < shownSeq) return; // đã có phụ đề mới hơn
     const same = rPart.src && rPart.src.split("-")[0] === base;
-    const spoken = same ? part : rPart.t;
-    showText(same ? (asrOn() ? part : "") : (rDisp || rPart).t, my);
-    speak(spoken, base);
+    return { shown: same ? "" : (rDisp || rPart).t, spoken: same ? part : rPart.t, base, same: !!same }; // cùng ngôn ngữ đích: không hiện chữ
+  }
+
+  async function handle(part, display) {
+    const my = ++seq;
+    const p = await prepare(part, display);
+    if (!p || my < shownSeq) return; // lỗi, hoặc đã có phụ đề mới hơn
+    applyHide(p.same);
+    showText(p.shown, my);
+    speak(p.spoken, p.base);
   }
 
   function speak(text, base) {
@@ -164,6 +170,11 @@
     return v.parentElement;
   }
 
+  // Dòng cùng ngôn ngữ đích: không phủ chữ dịch và để nguyên phụ đề gốc của trang.
+  function applyHide(same) {
+    if (running) document.documentElement.classList.toggle("pt-sub-hide", !!(cfg.subHideOrig && cfg.subShow && !same));
+  }
+
   function showText(text, my) {
     if (my < shownSeq) return;
     shownSeq = my;
@@ -182,6 +193,7 @@
     }
     const fs = v ? Math.max(14, Math.min(34, v.getBoundingClientRect().height / 22)) : 22;
     overlay.style.fontSize = fs + "px";
+    overlay.style.zIndex = "2147483647"; // trên lớp hình làm trễ (stream-delay.js)
     overlay.textContent = text;
     overlay.hidden = !text;
   }
@@ -348,7 +360,11 @@ html.pt-sub-hide video::cue { color: transparent !important; background: transpa
   chrome.storage.onChanged.addListener((ch, area) => {
     if (area !== "sync" || !alive()) return;
     let changed = false;
-    for (const k in ch) if (k in cfg) { cfg[k] = ch[k].newValue; changed = true; }
+    for (const k in ch) if (k in cfg) {
+      cfg[k] = ch[k].newValue;
+      if (k === "asrDelay") { if (cfg.asrDelay == null) cfg.asrDelay = 3; sendDelay(); continue; } // chỉnh độ trễ không cần khởi động lại phụ đề
+      changed = true;
+    }
     if (changed) { if (ch.target) trCache.clear(); apply(); }
   });
   chrome.runtime.onMessage.addListener((m) => {
@@ -391,38 +407,262 @@ html.pt-sub-hide video::cue { color: transparent !important; background: transpa
     if (m.type === "asrState") {
       if (m.state === "off" || m.state === "error") {
         const was = asrActive;
-        asrActive = false; asrEpoch++; interimLatest = "";
+        asrActive = false; asrEpoch++; asrLineEpoch++; interimLatest = "";
+        clearTimeout(asrHideTimer); clearChunks(); delayVideoStop(); mediaStop();
         if (!was) return;
         if (m.state === "error" && asrFrameOk()) { asrActive = true; asrNote("Lỗi nhận giọng nói: " + (m.error || ""), 5000); asrActive = false; }
         else { clearTimeout(noteTimer); showText("", ++seq); }
         return;
       }
       if (!asrFrameOk()) return;
-      asrActive = true;
+      const first = !asrActive;
+      asrActive = true; asrTabId = m.tabId != null ? m.tabId : asrTabId;
+      if (first) { sendDelay(); delayVideoStart(); mediaStart(); }
       if (m.state === "loading") asrNote("Đang tải model nhận giọng nói… " + (m.progress | 0) + "%");
       else if (m.state === "ready") {
         asrNote("", 0);
+        asrReady = true; sendDelay(); showDelayFail();
         if (cfg.subTts && cfg.target.split("-")[0] === "vi") chrome.runtime.sendMessage({ type: "subTts", op: "warm" }).catch(() => {});
       }
       return;
     }
     if (!asrFrameOk()) return;
-    asrActive = true;
+    asrActive = true; mediaStart();
     clearTimeout(noteTimer);
     const text = norm(m.text || "");
-    if (!m.final) {
-      if (!text) return;
-      interimLatest = text;
-      asrInterim();
+    if (!m.final) return; // chỉ hiện câu đã chốt: bản tạm làm phụ đề nhảy chữ, rối
+    asrEpoch++; interimLatest = "";
+    const d = Number(m.delay);
+    if (m.spokenAt > 0 || m.dur > 0) { // bản mới của offscreen: mọi câu đi qua hàng đợi (chia khúc, giữ thứ tự)
+      if (text && /[\p{L}\p{N}]/u.test(text)) {
+        if (m.spokenAt > 0 && mediaOn && activeVideo()) queueMediaLine(text, m);
+        else queueTimedLine(text, m, d > 0 ? d : 0);
+      }
       return;
     }
-    asrEpoch++; interimLatest = "";
-    if (!text) { if (!asrPending) showText("", ++seq); return; }
+    // Hết đoạn nói: giữ phụ đề thêm một lúc cho kịp đọc rồi mới xoá (nếu không có câu mới).
+    if (!text) {
+      const my = seq;
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(() => { if (!asrPending && seq === my) showText("", ++seq); }, 2500);
+      return;
+    }
     asrPending++;
     handle(text, text).finally(() => { asrPending--; });
   }
   chrome.runtime.onMessage.addListener(onAsr);
 
-  window.__ptSubsKill = () => { stop(); asrActive = false; overlay?.remove(); overlay = null; };
+  // ---------- Làm trễ stream (hình + tiếng) để dịch chuẩn hơn ----------
+  // Tiếng: offscreen có DelayNode (nhận trị số qua tin "asrDelay"). Hình: stream-delay.js (__ptDelayStart/__ptDelayStop).
+  let asrTabId = null, asrReady = false, delayVideoOn = false, delayFail = false, asrLineEpoch = 0, asrChain = Promise.resolve(), asrHideTimer = null;
+  const delaySec = () => { const d = Number(cfg.asrDelay); return isFinite(d) ? Math.max(0, Math.min(5, d)) : 3; };
+  function sendDelay() {
+    if (!asrActive) return;
+    chrome.runtime.sendMessage({ type: "asrDelay", tabId: asrTabId, delay: delaySec() }).catch(() => {});
+  }
+  function delayVideoStart() {
+    if (delayVideoOn || !(delaySec() > 0) || !window.__ptDelayStart) return;
+    const v = activeVideo();
+    if (!v) return;
+    delayVideoOn = true;
+    Promise.resolve().then(() => window.__ptDelayStart(v, delaySec())).then((r) => {
+      if (r && r.ok === false) { delayVideoOn = false; delayFail = true; if (asrReady) showDelayFail(); }
+    }).catch(() => { delayVideoOn = false; });
+  }
+  function showDelayFail() {
+    if (!delayFail || !asrActive) return;
+    delayFail = false;
+    asrNote("Không làm trễ được hình trên trang này (chỉ trễ tiếng)", 4000);
+  }
+  function delayVideoStop() {
+    delayFail = false; asrReady = false;
+    if (delayVideoOn || window.__ptDelayStop) { delayVideoOn = false; try { window.__ptDelayStop && window.__ptDelayStop(); } catch {} }
+  }
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // Chia câu dịch thành các khúc ngắn (<= tối đa 2 dòng) ngắt ở dấu câu/khoảng trắng.
+  function splitLine(text) {
+    const cjk = /^(zh|ja|ko)/.test(cfg.target);
+    const max = cjk ? 40 : 80;
+    if (text.length <= max) return [text];
+    const pieces = text.match(/[^,.;:!?，。！？；：、]+[,.;:!?，。！？；：、]*\s*/g) || [text];
+    const out = [];
+    let cur = "";
+    const push = (t) => { t = t.trim(); if (t) out.push(t); };
+    for (let p of pieces) {
+      while (p.length > max) { // đoạn quá dài không có dấu: cắt ở khoảng trắng gần nhất
+        let k = p.lastIndexOf(" ", max);
+        if (k < max * 0.4) k = max;
+        if (cur) { push(cur); cur = ""; }
+        push(p.slice(0, k)); p = p.slice(k);
+      }
+      if ((cur + p).length > max) { push(cur); cur = p; } else cur += p;
+    }
+    push(cur);
+    return out;
+  }
+
+  // ---------- Đồng bộ theo thời điểm media (khớp hình + tiếng kể cả khi tạm dừng / tua) ----------
+  // Lịch sử (giờ thật, video.currentTime, đang chạy) để đổi giờ nói (epoch ms) thành thời điểm media.
+  let tl = [], seekWall = 0, mediaOn = false, sampleTimer = null, schedTimer = null, pending = [], curLine = null, lastPb = { op: "", at: 0 };
+  function sample() {
+    const v = activeVideo();
+    if (!v) return;
+    tl.push({ w: Date.now(), m: v.currentTime, p: !v.paused && !v.seeking && !v.ended, r: v.playbackRate || 1 });
+    if (tl.length > 1500) tl.splice(0, 300);
+  }
+  function toMedia(W) {
+    if (!tl.length) return null;
+    let lo = 0, hi = tl.length - 1, i = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (tl[mid].w <= W) { i = mid; lo = mid + 1; } else hi = mid - 1; }
+    if (i < 0) { const a = tl[0]; return a.p ? a.m - (a.w - W) / 1000 * a.r : a.m; }
+    const a = tl[i], b = tl[i + 1];
+    if (!a.p) return a.m;
+    const lin = a.m + (W - a.w) / 1000 * a.r;
+    if (b && b.w > a.w && b.m >= a.m && b.m - a.m < (b.w - a.w) / 1000 * a.r * 2 + 0.5) return a.m + (b.m - a.m) * (W - a.w) / (b.w - a.w);
+    return lin;
+  }
+  // Thời điểm media của khung đang HIỆN (hình trễ nếu có; không thì video.currentTime trừ độ trễ tiếng).
+  function displayedTime() {
+    const v = activeVideo();
+    if (!v) return null;
+    const d = window.__ptDelayShownTime && window.__ptDelayShownTime();
+    return d != null ? d : v.currentTime - delaySec();
+  }
+  function sendPlayback(op) {
+    const now = Date.now();
+    if (lastPb.op === op && now - lastPb.at < 150) return;
+    lastPb = { op, at: now };
+    chrome.runtime.sendMessage({ type: "asrPlayback", op }).catch(() => {});
+  }
+  function onAsrMedia(e) {
+    if (!asrActive || !alive() || !e.target || e.target.tagName !== "VIDEO" || e.target !== activeVideo()) return;
+    sample();
+    if (e.type === "pause" || e.type === "ended") { stopSpeech(); duckFor(0); sendPlayback("pause"); }
+    else if (e.type === "play" || e.type === "playing") sendPlayback("resume");
+    else if (e.type === "seeking") {
+      seekWall = Date.now();
+      pending = []; curLine = null; asrLineEpoch++; clearChunks(); clearTimeout(asrHideTimer);
+      stopSpeech(); duckFor(0);
+      showText("", ++seq);
+      sendPlayback("flush");
+    } else if (e.type === "timeupdate") schedTick();
+  }
+  function onDelayState(e) {
+    const st = e.detail && e.detail.state;
+    if (!asrActive) return;
+    if (st === "paused") sendPlayback("pause");
+    else if (st === "playing") sendPlayback("resume");
+    else if (st === "flushed") sendPlayback("flush");
+  }
+  const MEDIA_EVS = ["pause", "ended", "play", "playing", "seeking", "seeked", "ratechange", "timeupdate", "waiting"];
+  function mediaStart() {
+    if (mediaOn) return;
+    mediaOn = true;
+    MEDIA_EVS.forEach((t) => document.addEventListener(t, onAsrMedia, true));
+    window.addEventListener("pt-delay-state", onDelayState);
+    sample();
+    sampleTimer = setInterval(sample, 100);
+    schedTimer = setInterval(schedTick, 50);
+  }
+  function mediaStop() {
+    if (!mediaOn) return;
+    mediaOn = false;
+    MEDIA_EVS.forEach((t) => document.removeEventListener(t, onAsrMedia, true));
+    window.removeEventListener("pt-delay-state", onDelayState);
+    clearInterval(sampleTimer); clearInterval(schedTimer);
+    pending = []; curLine = null; tl = [];
+  }
+
+  // Câu ASR theo media: hiện + đọc khi hình đang hiện đã tới đoạn câu được nói.
+  function queueMediaLine(text, m) {
+    const ms = toMedia(m.spokenAt);
+    if (ms == null || m.spokenAt < seekWall) return; // câu nói trước lúc tua: bỏ
+    let me = toMedia(m.spokenEndAt > m.spokenAt ? m.spokenEndAt : m.spokenAt + (m.dur > 0 ? m.dur * 1000 : 1500));
+    if (me == null || me < ms) me = ms + (m.dur > 0 ? m.dur : 1.5);
+    const L = { text, start: ms, end: me, st: 0, p: null, epoch: asrLineEpoch };
+    pending.push(L);
+    pending.sort((a, b) => a.start - b.start);
+    asrPending++;
+    prepare(text, text).then((p) => { L.p = p; L.st = p ? 1 : 2; }, () => { L.st = 2; }).finally(() => { asrPending--; schedTick(); });
+  }
+  function startLine(L) {
+    const p = L.p;
+    applyHide(p.same);
+    const chunks = p.shown ? splitLine(p.shown) : [""];
+    const total = chunks.reduce((a, c) => a + c.length, 0) || 1;
+    const span = Math.max(L.end - L.start, 1.2 * chunks.length);
+    let acc = 0;
+    const starts = chunks.map((c) => { const t = L.start + (acc / total) * span; acc += c.length; return t; });
+    curLine = { chunks, starts, ci: 0, hideAt: Math.max(L.end + 1.5, L.start + 1.5, starts[starts.length - 1] + 1.5) };
+    showText(chunks[0], ++seq);
+    speak(p.spoken, p.base);
+  }
+  function schedTick() {
+    if (!asrActive || !mediaOn) return;
+    const disp = displayedTime();
+    if (disp == null) return;
+    if (curLine) {
+      let ci = curLine.ci;
+      while (ci + 1 < curLine.chunks.length && curLine.starts[ci + 1] <= disp) ci++;
+      if (ci !== curLine.ci) { curLine.ci = ci; showText(curLine.chunks[ci], ++seq); }
+      if (disp >= curLine.hideAt) { curLine = null; showText("", ++seq); }
+    }
+    while (pending.length) {
+      const L = pending[0];
+      if (L.epoch !== asrLineEpoch || L.st === 2) { pending.shift(); continue; }
+      if (L.start > disp) break;
+      if (L.st === 0) { if (disp - L.start > 4) { pending.shift(); continue; } break; } // đợi dịch xong (tối đa ~4 s)
+      pending.shift();
+      const n = pending[0];
+      if (n && n.st === 1 && n.start <= disp) continue; // đã có câu mới hơn tới giờ: bỏ câu này
+      startLine(L);
+    }
+  }
+
+  // Câu từ ASR (không có video để tính theo media): dịch ngay, hiện + đọc theo giờ thật + độ trễ. Giữ thứ tự.
+  // Câu dài chia khúc hiện lần lượt theo thời lượng nói; câu mới thay các khúc còn lại.
+  let asrChunkTimers = [], asrLineId = 0;
+  const clearChunks = () => { asrChunkTimers.forEach(clearTimeout); asrChunkTimers = []; };
+  function queueTimedLine(text, m, d) {
+    const epoch = asrLineEpoch;
+    const timed = m.spokenAt > 0 && d > 0;
+    const showAtFixed = timed ? m.spokenAt + d * 1000 : 0;
+    const spokenMs = Math.max(0, (m.dur > 0 ? m.dur : 0) * 1000);
+    const prep = prepare(text, text);
+    asrPending++;
+    asrChain = asrChain.then(async () => {
+      try {
+        const p = await prep;
+        if (epoch !== asrLineEpoch || !p) return;
+        const wait = showAtFixed - Date.now();
+        if (wait > 0) await sleep(wait);
+        if (epoch !== asrLineEpoch || !asrActive) return;
+        const t0 = Date.now();
+        const chunks = p.shown ? splitLine(p.shown) : [""];
+        clearChunks(); clearTimeout(asrHideTimer);
+        const myLine = ++asrLineId;
+        const live = () => epoch === asrLineEpoch && asrLineId === myLine && asrActive;
+        showText(chunks[0], ++seq);
+        speak(p.spoken, p.base); // đọc cả câu một lần, ở khúc đầu
+        // thời điểm bắt đầu từng khúc: chia theo độ dài, tối thiểu 1.2 s/khúc
+        const total = chunks.reduce((a, c) => a + c.length, 0) || 1;
+        const span = Math.max(spokenMs, 1200 * chunks.length);
+        let off = 0, lastOff = 0;
+        chunks.forEach((c, i) => {
+          if (i > 0) {
+            lastOff = off;
+            asrChunkTimers.push(setTimeout(() => { if (live()) showText(c, ++seq); }, off));
+          }
+          off += Math.max(1200, (c.length / total) * span);
+        });
+        const endAt = timed ? (m.spokenEndAt || m.spokenAt) + d * 1000 + 1500 : t0 + Math.max(spokenMs, 1500) + 1500;
+        const hideAt = Math.max(endAt, t0 + lastOff + 1500);
+        asrHideTimer = setTimeout(() => { if (live()) showText("", ++seq); }, Math.max(0, hideAt - Date.now()));
+      } catch {} finally { asrPending--; }
+    });
+  }
+
+  window.__ptSubsKill = () => { asrLineEpoch++; clearTimeout(asrHideTimer); clearChunks(); delayVideoStop(); mediaStop(); stop(); asrActive = false; overlay?.remove(); overlay = null; };
   init();
 })();

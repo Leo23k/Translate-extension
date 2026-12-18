@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Page Translator - Tuỳ chọn</title>
+<style>
+  body { max-width: 560px; margin: 0 auto; padding: 20px 14px; font: 14px system-ui, "Segoe UI", sans-serif; color: #111; background: #fff; }
+  h1 { font-size: 18px; margin: 0 0 12px; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  p, .hint { font-size: 13px; color: #555; line-height: 1.5; margin: 8px 0; }
+  .row { display: flex; align-items: flex-start; gap: 8px; margin-top: 10px; }
+  .row input { margin: 3px 0 0; }
+  details { margin-top: 10px; border: 1px solid #e5e7eb; border-radius: 6px; padding: 8px 10px; }
+  summary { cursor: pointer; font-size: 13px; }
+  #defaults { margin-top: 8px; font-size: 12px; color: #444; line-height: 1.8; }
+  #defaults span { display: inline-block; background: #f3f4f6; border-radius: 4px; padding: 0 6px; margin: 0 4px 4px 0; }
+  label.t { display: block; margin: 16px 0 4px; font-size: 12px; color: #555; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 160px; padding: 8px; font: 13px ui-monospace, Consolas, monospace; border: 1px solid #ccc; border-radius: 6px; resize: vertical; }
+  #status { font-size: 12px; color: #16a34a; height: 16px; margin-top: 6px; }
+</style>
+</head>
+<body>
+  <h1>Thuật ngữ giữ nguyên</h1>
+  <p>Những từ trong danh sách này sẽ <b>không bị dịch</b> (ví dụ: GG, clutch, nerf, tên streamer...). Áp dụng cho dịch trang, dịch chat và phụ đề, với mọi dịch vụ dịch.</p>
+
+  <div class="row"><input type="checkbox" id="keepDefaults"><span>Dùng danh sách mặc định (game/stream)</span></div>
+  <details>
+    <summary>Xem danh sách mặc định (<span id="cnt">0</span> từ)</summary>
+    <div id="defaults"></div>
+  </details>
+
+  <label class="t" for="keepTerms">Thuật ngữ của bạn (mỗi dòng một từ)</label>
+  <textarea id="keepTerms" spellcheck="false" placeholder="ví dụ:&#10;xQc&#10;Ludwig&#10;baron nashor"></textarea>
+  <div id="status"></div>
+  <p class="hint">Khớp nguyên từ, không khớp bên trong từ khác. Từ viết hoa ngắn (GG, OP, W, L) phân biệt hoa/thường; các từ khác thì không. Cụm nhiều từ (vd. "top lane") cũng được. Thay đổi được lưu tự động.</p>
+  <script src="options.js"></script>
+</body>
+</html>

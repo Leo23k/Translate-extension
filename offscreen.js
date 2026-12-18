@@ -165,7 +165,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // Âm thanh tab -> (1) phát lại qua AudioContext thường (vì bắt tab sẽ tắt tiếng tab)
 //                 (2) AudioContext 16 kHz + AudioWorklet -> worker SenseVoice.
 let asrWorker = null, asrWorkerState = "off", asrProgress = 0; // off | loading | ready
-let asr = null; // {tabId, stream, playCtx, capCtx, pass, duck, unduckTimer}
+let asr = null; // {tabId, stream, playCtx, capCtx, pass, delayNode, delay, sent, clock, duck, unduckTimer}
+let asrDelaySec = 3; // làm trễ tiếng phát lại (giây); 0 = tắt. Nguồn: storage (nếu có), tin nhắn start, hoặc tin "asrDelay" từ tab
+const clampDelay = (v) => { v = Number(v); return isFinite(v) ? Math.max(0, Math.min(5, v)) : 3; };
+function asrSetDelay(v) {
+  asrDelaySec = clampDelay(v);
+  const s = asr;
+  if (!s) return;
+  s.delay = asrDelaySec;
+  if (s.delayNode && playCtxOf(s)) s.delayNode.delayTime.setTargetAtTime(asrDelaySec, s.playCtx.currentTime, 0.05);
+}
+// Offscreen document thường không có chrome.storage; nếu có thì đọc/ nghe trực tiếp.
+try {
+  if (chrome.storage && chrome.storage.sync) {
+    chrome.storage.sync.get({ asrDelay: 3 }, (r) => { asrDelaySec = clampDelay(r.asrDelay); if (asr) asrSetDelay(asrDelaySec); });
+    chrome.storage.onChanged.addListener((ch, area) => { if (area === "sync" && ch.asrDelay) asrSetDelay(ch.asrDelay.newValue); });
+  }
+} catch {}
+
+// Đổi chỉ số mẫu (đã gửi cho worker) thành giờ thật (epoch ms) lúc mẫu đó được nói. Khối âm đến theo thời gian thực.
+function asrSampleTime(s, x) {
+  const c = s.clock; // [{end, t}] tăng dần
+  if (!c.length) return Date.now();
+  let lo = 0, hi = c.length - 1;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (c[m].end >= x) hi = m; else lo = m + 1; }
+  const e = c[lo];
+  return e.t - (e.end - x) / 16; // 16 mẫu = 1 ms (có thể ngoài đầu/cuối: ngoại suy tuyến tính)
+}
 
 function asrNotify(msg) { chrome.runtime.sendMessage(msg).catch(() => {}); }
 
@@ -182,7 +208,12 @@ function asrEnsureWorker() {
       asrWorkerState = "ready"; asrProgress = 100;
       if (asr) asrNotify({ type: "asrState", tabId: asr.tabId, state: "ready", progress: 100 });
     } else if (m.type === "text") {
-      if (asr) asrNotify({ type: "asrText", tabId: asr.tabId, text: m.text || "", lang: m.lang || "", final: !!m.final });
+      if (asr) {
+        const s = asr, st = m.startSample | 0, en = m.endSample | 0;
+        asrNotify({ type: "asrText", tabId: s.tabId, text: m.text || "", lang: m.lang || "", final: !!m.final,
+          startSample: st, endSample: en, spokenAt: Math.round(asrSampleTime(s, st)), spokenEndAt: Math.round(asrSampleTime(s, en)),
+          dur: Math.max(0, (en - st) / 16000), delay: s.delay });
+      }
     } else if (m.type === "error") {
       const tabId = asr && asr.tabId;
       if (asrWorkerState !== "ready") { try { asrWorker.terminate(); } catch {} asrWorker = null; asrWorkerState = "off"; }
@@ -221,19 +252,29 @@ async function asrStart(msg) {
   stream = await navigator.mediaDevices.getUserMedia({
     audio: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId } }, video: false,
   });
-  const s = { tabId, stream, playCtx: null, capCtx: null, pass: null, duck: typeof msg.duck === "number" ? msg.duck : 0.5, unduckTimer: 0 };
+  if (typeof msg.delay === "number") asrDelaySec = clampDelay(msg.delay);
+  const s = { tabId, stream, playCtx: null, capCtx: null, pass: null, delayNode: null, delay: asrDelaySec, sent: 0, clock: [], duck: typeof msg.duck === "number" ? msg.duck : 0.5, unduckTimer: 0 };
   asr = s;
   try {
     // (1) phát lại âm thanh tab
     s.playCtx = new AudioContext();
     s.pass = s.playCtx.createGain();
-    s.playCtx.createMediaStreamSource(stream).connect(s.pass).connect(s.playCtx.destination);
+    s.delayNode = s.playCtx.createDelay(6);
+    s.delayNode.delayTime.value = s.delay;
+    s.srcNode = s.playCtx.createMediaStreamSource(stream);
+    s.srcNode.connect(s.delayNode).connect(s.pass).connect(s.playCtx.destination);
     // (2) đưa 16 kHz vào worker
     s.capCtx = new AudioContext({ sampleRate: 16000 });
     await s.capCtx.audioWorklet.addModule(chrome.runtime.getURL("asr/asr-capture-worklet.js"));
     const node = new AudioWorkletNode(s.capCtx, "capture-processor", { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: "explicit" });
     node.port.onmessage = (e) => {
-      if (asr === s && asrWorker && asrWorkerState === "ready") asrWorker.postMessage({ type: "audio", samples: e.data }, [e.data.buffer]);
+      if (asr === s && asrWorker && asrWorkerState === "ready") {
+        const n = e.data.length;
+        s.sent += n;
+        s.clock.push({ end: s.sent, t: Date.now() }); // khối vừa đến = âm thanh vừa nói xong
+        if (s.clock.length > 1200) s.clock.splice(0, 200); // ~2 phút
+        asrWorker.postMessage({ type: "audio", samples: e.data }, [e.data.buffer]);
+      }
     };
     const mute = s.capCtx.createGain(); mute.gain.value = 0;
     s.capCtx.createMediaStreamSource(stream).connect(node);
@@ -243,7 +284,7 @@ async function asrStart(msg) {
     }));
     asrEnsureWorker();
     asrNotify({ type: "asrState", tabId, state: asrWorkerState, progress: asrProgress });
-    if (asrWorkerState === "ready") asrWorker.postMessage({ type: "reset" });
+    if (asrWorkerState === "ready") { s.sent = 0; s.clock = []; asrWorker.postMessage({ type: "reset" }); } // chỉ số mẫu bắt đầu lại từ 0 cùng worker
   } catch (e) {
     await asrStop(false);
     throw e;
@@ -260,6 +301,32 @@ async function asrStop(notify) {
   if (asrWorker) asrWorker.postMessage({ type: "reset" });
   if (notify) asrNotify({ type: "asrState", tabId: s.tabId, state: "off" });
 }
+
+// Video tạm dừng / tua: giữ hoặc bỏ phần âm đang chờ trong DelayNode để tiếng khớp với hình trễ.
+let playOp = Promise.resolve();
+function asrPlayback(op) {
+  const s = asr, pc = playCtxOf(s);
+  if (!s || !pc) return;
+  if (op === "flush") { // dựng lại DelayNode: âm cũ bị bỏ, im lặng D giây rồi phát tiếp
+    try {
+      s.srcNode.disconnect(s.delayNode); s.delayNode.disconnect();
+      s.delayNode = pc.createDelay(6);
+      s.delayNode.delayTime.value = s.delay;
+      s.srcNode.connect(s.delayNode).connect(s.pass);
+    } catch (e) { console.warn("flush", e); }
+    return;
+  }
+  playOp = playOp.then(() => (op === "pause" ? pc.suspend() : op === "resume" ? pc.resume() : null)).catch(() => {});
+}
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (!msg || msg.type !== "asrPlayback") return;
+  if (asr && sender && sender.tab && sender.tab.id !== asr.tabId) return;
+  asrPlayback(msg.op);
+});
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg && msg.type === "asrDelay" && (asr == null || msg.tabId == null || asr.tabId === msg.tabId)) asrSetDelay(msg.delay);
+});
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || msg.type !== "asr") return;

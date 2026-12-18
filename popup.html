@@ -43,6 +43,9 @@
   <button id="asrBtn">Bắt đầu nghe tab này</button>
   <div id="asrStatus" class="hint">Tắt</div>
   <div id="asrErr"></div>
+  <label for="asrDelay">Làm trễ stream: <b id="asrDelayVal"></b></label>
+  <input type="range" id="asrDelay" min="0" max="5" step="0.5" style="width:100%">
+  <div class="hint">Hình và tiếng chậm lại N giây để kịp nghe trọn câu rồi mới hiện phụ đề đúng lúc.</div>
   <div class="hint">Nhận được tiếng Trung, Anh, Nhật, Hàn, Quảng Đông. Lần đầu tải model ~240 MB. Phím tắt: Alt+L</div>
 
   <h2>Phụ đề video (dịch + đọc)</h2>
@@ -81,6 +84,7 @@
   </div>
   <div id="provStatus" class="hint"></div>
 
+  <div class="hint"><a href="options.html" target="_blank">Thuật ngữ giữ nguyên (không dịch)…</a></div>
   <div class="hint">Phím tắt: Alt+T · Chuột phải → "Dịch đoạn đã chọn"</div>
   <script src="languages.js"></script>
   <script src="popup.js"></script>

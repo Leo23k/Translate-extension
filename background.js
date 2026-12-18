@@ -97,10 +97,86 @@ async function microsoft(texts, tl, key, region) {
 }
 
 // ---------------- Điều phối ----------------
-let settings = { provider: "microsoft", deeplKey: "", msKey: "", msRegion: "" };
-chrome.storage.sync.get(settings, (s) => { settings = s; });
+let settings = { provider: "microsoft", deeplKey: "", msKey: "", msRegion: "", keepTerms: [], keepDefaults: true };
+// ---------------- Thuật ngữ giữ nguyên (không dịch) ----------------
+// Từ lóng game/stream, tên riêng... được thay bằng token "XQ<n>X" trước khi gửi (Google/Microsoft/DeepL đều giữ nguyên
+// token chữ+số này, đã thử với Google), dịch xong thì đổi lại về từ gốc.
+const DEFAULT_KEEP = [
+  "GG", "GGWP", "gg", "ggs", "clutch", "carry", "buff", "nerf", "meta", "combo", "skin", "rank", "ranked", "lag", "ping",
+  "FPS", "AFK", "NPC", "DPS", "HP", "MP", "XP", "tank", "support", "jungle", "jungler", "ADC", "mid", "top lane", "bot lane",
+  "noob", "newbie", "pro", "boss", "raid", "loot", "spawn", "respawn", "headshot", "one-shot", "OP", "MVP", "PvP", "PvE",
+  "KDA", "stream", "streamer", "livestream", "chat", "sub", "subs", "donate", "mod", "emote", "VOD", "clip",
+  "POG", "Pog", "PogChamp", "poggers", "KEKW", "LUL", "LULW", "OMEGALUL", "monkaS", "monkaW", "Sadge", "Copium", "pepega",
+  "W", "L", "ratio", "based", "cringe", "xQc", "Kappa", "PepeLaugh", "EZ", "Clap", "Jebaited", "widepeepoHappy", "peepoHappy",
+  "GGEZ", "BM", "toxic", "troll", "smurf", "tilt", "tilted", "gank", "snipe", "sniper", "camp",
+  "hacker", "hacks", "aimbot", "wallhack", "ult", "cooldown", "crit", "AOE", "DOT", "HOT", "RNG",
+  "MMO", "MMORPG", "RPG", "FPS", "MOBA", "RTS", "ELO", "MMR", "LoL", "CSGO", "CS2", "Valorant", "Fortnite",
+  "Minecraft", "Dota", "Twitch", "YouTube", "Kick", "Discord", "TikTok", "Steam", "speedrun", "speedrunner", "any%", "WR", "PB",
+  "DLC", "hotfix", "devs", "lore", "waifu", "simp", "sus", "pog", "GOAT", "IRL", "TTS", "BRB", "LMAO",
+  "LOL", "OMG", "WTF", "IMO", "AMA", "TL;DR"
+];
+
+let glossaryVer = 0;
+let glossary = null; // {re, map} hoặc null nếu rỗng
+const PH_RE = /XQ\s*([0-9\uFF10-\uFF19]{1,3})\s*X/gi;
+
+function glossaryTerms() {
+  const list = [];
+  if (settings.keepDefaults !== false) list.push(...DEFAULT_KEEP);
+  if (Array.isArray(settings.keepTerms)) list.push(...settings.keepTerms);
+  return [...new Set(list.map((x) => String(x).trim()).filter(Boolean))];
+}
+
+function buildGlossary() {
+  glossaryVer++;
+  cache.clear();
+  const terms = glossaryTerms();
+  if (!terms.length) { glossary = null; return; }
+  const map = new Map(); // chữ thường -> {cs, exact:Set}
+  for (const t of terms) {
+    const k = t.toLowerCase().replace(/\s+/g, " ");
+    const cs = /^[A-Z0-9]{1,4}$/.test(t); // viết hoa ngắn: phân biệt hoa/thường
+    let e = map.get(k);
+    if (!e) map.set(k, e = { cs: true, exact: new Set() });
+    e.exact.add(t);
+    if (!cs) e.cs = false;
+  }
+  const keys = [...map.keys()].sort((a, b) => b.length - a.length);
+  const esc = keys.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+"));
+  // Biên từ chỉ xét chữ Latin/số, để vẫn khớp khi sát chữ Hán/Nhật ("被nerf了")
+  const L = "A-Za-z0-9_\\u00C0-\\u024F\\u1E00-\\u1EFF";
+  glossary = { map, re: new RegExp(`(?<![${L}])(?:${esc.join("|")})(?![${L}])`, "gi") };
+}
+
+// -> null (không có gì cần giữ) | {masked, terms}
+function protectText(text) {
+  if (!glossary) return null;
+  const terms = [];
+  const masked = text.replace(glossary.re, (m) => {
+    const e = glossary.map.get(m.toLowerCase().replace(/\s+/g, " "));
+    if (!e || (e.cs && !e.exact.has(m))) return m;
+    terms.push(m);
+    return `XQ${terms.length}X`;
+  });
+  return terms.length ? { masked, terms } : null;
+}
+
+function restoreText(t, terms) {
+  return t.replace(PH_RE, (m, n) => {
+    const i = parseInt(n.replace(/[\uFF10-\uFF19]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFF10 + 48)), 10);
+    return terms[i - 1] != null ? terms[i - 1] : ""; // token mất/lạ: bỏ, không bao giờ hiện token thô
+  });
+}
+
+// Chỉ còn thuật ngữ + dấu câu/khoảng trắng -> khỏi gửi đi dịch
+function onlyTerms(masked) {
+  return !/[\p{L}\p{N}]/u.test(masked.replace(PH_RE, ""));
+}
+
+chrome.storage.sync.get(settings, (s) => { settings = s; buildGlossary(); });
 chrome.storage.onChanged.addListener((ch) => {
   for (const k of Object.keys(settings)) if (ch[k]) settings[k] = ch[k].newValue;
+  if (ch.keepTerms || ch.keepDefaults) buildGlossary();
 });
 
 async function callProvider(provider, texts, tl, fast) {
@@ -146,15 +222,20 @@ async function translate(texts, tl, { fast = false } = {}) {
   let provider = settings.provider;
   const hasKey = (provider === "microsoft" && settings.msKey) || (provider === "deepl" && settings.deeplKey);
   if (!hasKey || isBlocked(provider)) provider = "google";
-  const prefix = provider + "\u0001" + tl + "\u0001";
+  const prefix = provider + "\u0001" + tl + "\u0001g" + glossaryVer + "\u0001";
   const result = new Array(texts.length);
   const missIdx = [];
+  const prot = []; // i -> {masked, terms} | null
   texts.forEach((t, i) => {
     const hit = cache.get(prefix + t);
-    if (hit) result[i] = hit; else missIdx.push(i);
+    if (hit) { result[i] = hit; return; }
+    const p = protectText(t);
+    if (p && onlyTerms(p.masked)) { result[i] = { t, src: "" }; return; } // toàn thuật ngữ: giữ nguyên
+    prot[i] = p;
+    missIdx.push(i);
   });
   if (missIdx.length) {
-    const miss = missIdx.map((i) => texts[i]);
+    const miss = missIdx.map((i) => (prot[i] ? prot[i].masked : texts[i]));
     let out;
     try { out = await callProvider(provider, miss, tl, fast); }
     catch (e) {
@@ -165,9 +246,11 @@ async function translate(texts, tl, { fast = false } = {}) {
       }
     }
     missIdx.forEach((i, j) => {
-      const v = out[j];
-      if (v && typeof v.t === "string") { cacheSet(prefix + texts[i], v); result[i] = v; }
-      else result[i] = null;
+      let v = out[j];
+      if (v && typeof v.t === "string") {
+        if (prot[i]) v = { t: restoreText(v.t, prot[i].terms), src: v.src };
+        cacheSet(prefix + texts[i], v); result[i] = v;
+      } else result[i] = null;
     });
   }
   return result;
@@ -187,6 +270,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
   }
+  if (msg.type === "keepDefaults") { sendResponse({ ok: true, list: DEFAULT_KEEP }); return; }
   if (msg.type === "testProvider") {
     chrome.storage.sync.get(settings).then((s) => { settings = s; return callProvider(msg.provider, ["Hello, how are you?"], "vi", true); })
       .then((r) => sendResponse({ ok: true, result: r[0] && r[0].t, blocked: isBlocked(msg.provider) ? blocked.reason : "" }))
@@ -231,7 +315,7 @@ async function reinjectAll() {
   for (const t of tabs) {
     if (t.discarded) continue;
     chrome.scripting.insertCSS({ target: { tabId: t.id, allFrames: true }, files: ["content.css"] }).catch(() => {});
-    chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, files: ["content.js", "chat.js", "subs.js"] }).catch(() => {});
+    chrome.scripting.executeScript({ target: { tabId: t.id, allFrames: true }, files: ["content.js", "chat.js", "stream-delay.js", "subs.js"] }).catch(() => {});
   }
 }
 
@@ -251,7 +335,7 @@ async function ensureInjected(tabId) {
   } catch {
     try {
       await chrome.scripting.insertCSS({ target: { tabId, allFrames: true }, files: ["content.css"] });
-      await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["content.js", "chat.js", "subs.js"] });
+      await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["content.js", "chat.js", "stream-delay.js", "subs.js"] });
       return true;
     } catch { return false; } // trang chrome://, Web Store... không cho chạy script
   }

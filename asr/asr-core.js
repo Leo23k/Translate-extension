@@ -126,20 +126,27 @@ class Vad {
   }
 }
 
-// ---------- Cắt câu theo VAD + kết quả tạm thời ----------
-// onText({text, lang, final}) được gọi khi có chữ.
+// ---------- Cắt câu theo VAD ----------
+// onText({text, lang, final:true}) chỉ được gọi với câu đã chốt (không gửi bản tạm để phụ đề không nhảy chữ).
+// Khi người nói nói liền không nghỉ: nhận thử mỗi ~0.9s; câu nào đã kết thúc bằng dấu câu và giống nhau ở
+// 2 lần nhận liên tiếp thì chốt sớm câu đó, không đợi hết đoạn.
 class Segmenter {
   constructor(vad, asr, onText, opt = {}) {
     this.vad = vad; this.asr = asr; this.onText = onText;
-    this.endSilenceMs = opt.endSilenceMs ?? 350;   // im lặng bao lâu thì chốt câu
-    this.maxSegMs = opt.maxSegMs ?? 7000;          // câu dài quá thì cắt để không trễ
+    this.endSilenceMs = opt.endSilenceMs ?? 250;   // im lặng bao lâu thì chốt câu
+    this.maxSegMs = opt.maxSegMs ?? 5000;          // câu dài quá thì cắt để không trễ
     this.partialMs = opt.partialMs ?? 900;         // nhận tạm mỗi ~0.9s khi đang nói
     this.pending = new Float32Array(0);
     this.pre = [];          // đệm 0.3s trước khi bắt đầu nói
     this.seg = []; this.segLen = 0;
     this.inSpeech = false; this.silence = 0; this.sincePartial = 0;
     this.busy = Promise.resolve();
+    this.pos = 0;           // chỉ số mẫu (16 kHz) của cửa sổ đang xử lý, tính từ lúc tạo Segmenter
+    this.skip = 0;          // số mẫu đã bị bỏ ngoài Segmenter (hàng đợi quá tải) -> cộng vào chỉ số tuyệt đối
+    this.segStart = 0;      // chỉ số mẫu bắt đầu câu hiện tại
+    this.commitAt = 0;      // chỉ số mẫu (xấp xỉ) tới đó đã chốt sớm
   }
+  addSkip(n) { this.skip += n; }
   push(samples) { // Float32 16 kHz
     const a = new Float32Array(this.pending.length + samples.length);
     a.set(this.pending); a.set(samples, this.pending.length);
@@ -156,13 +163,18 @@ class Segmenter {
     return out;
   }
   async step(w) {
+    const winStart = this.pos + this.skip;
+    this.pos += 512;
+    const winEnd = winStart + 512;
     const p = await this.vad.prob(w);
     const ms = 32;
     if (!this.inSpeech) {
       this.pre.push(w); if (this.pre.length > 10) this.pre.shift();
       if (p > 0.5) {
         this.inSpeech = true; this.silence = 0; this.sincePartial = 0;
+        this.segStart = this.commitAt = winEnd - this.pre.length * 512; // pre đã gồm cửa sổ hiện tại
         this.seg = [...this.pre]; this.segLen = this.seg.length * 512; this.pre = [];
+        this.committed = ""; this.lastPartial = "";
       }
       return;
     }
@@ -173,14 +185,66 @@ class Segmenter {
       const audio = this.concat();
       this.inSpeech = false; this.seg = []; this.segLen = 0;
       const r = await this.asr.recognize(audio);
-      if (r && r.text) this.onText({ ...r, final: true });
-      else this.onText({ text: "", final: true });
+      const rest = r && r.text ? this.after(r.text) : "";
+      const endSample = Math.max(this.commitAt, winEnd - Math.min(this.silence, this.endSilenceMs) * 16); // bỏ đoạn im lặng cuối
+      this.onText({ text: rest, lang: r ? r.lang : "", final: true, startSample: this.commitAt, endSample });
     } else if (this.sincePartial >= this.partialMs && dur > 600) {
       this.sincePartial = 0;
       const r = await this.asr.recognize(this.concat());
-      if (r && r.text) this.onText({ ...r, final: false });
+      if (!r || !r.text) return;
+      const stable = stablePrefix(this.lastPartial, r.text, this.committed);
+      this.lastPartial = r.text;
+      if (stable.length > this.committed.length) {
+        const text = this.after(stable);
+        this.committed = stable;
+        if (text) {
+          // thời điểm nói xong phần đã chốt: ước theo tỉ lệ ký tự trên phần đã nhận (từ đầu câu tới hiện tại)
+          const k = (t) => Array.from(t).filter((c) => /[\p{L}\p{N}]/u.test(c)).length;
+          const frac = Math.min(1, k(stable) / Math.max(1, k(r.text)));
+          const endSample = Math.max(this.commitAt, Math.round(this.segStart + frac * (winEnd - this.segStart)));
+          this.onText({ text, lang: r.lang, final: true, startSample: this.commitAt, endSample });
+          this.commitAt = endSample;
+        }
+      }
     }
   }
+  // Phần chữ chưa chốt: bỏ đoạn đầu đã gửi (so theo ký tự chữ/số, bỏ qua dấu câu và khoảng trắng).
+  after(text) {
+    if (!this.committed) return text.trim();
+    const key = (c) => /[\p{L}\p{N}]/u.test(c);
+    const need = Array.from(this.committed).filter(key).length;
+    let seen = 0, i = 0;
+    const chars = Array.from(text);
+    for (; i < chars.length && seen < need; i++) if (key(chars[i])) seen++;
+    while (i < chars.length && !key(chars[i])) i++;
+    return chars.slice(i).join("").trim();
+  }
+}
+
+// Phần đầu giống nhau của 2 lần nhận, cắt tới chỗ ngắt gần cuối nhất: dấu kết câu, hoặc dấu phẩy/chấm phẩy
+// nếu đoạn mới (kể từ chỗ đã chốt) đủ dài (>= 8 chữ) -> các dòng phụ đề ngắn, ngắt theo nhịp người nói.
+function stablePrefix(a, b, committed = "") {
+  let n = 0;
+  while (n < a.length && n < b.length && a[n] === b[n]) n++;
+  const key = (c) => /[\p{L}\p{N}]/u.test(c);
+  const done = Array.from(committed).filter(key).length;
+  const ca = Array.from(a.slice(0, n));
+  let best = "", letters = 0, pos = 0;
+  for (let i = 0; i < ca.length; i++) {
+    const c = ca[i]; pos += c.length;
+    if (key(c)) { letters++; continue; }
+    const strong = "。！？.!?".includes(c), weak = "，,；;".includes(c);
+    if (!strong && !weak) continue;
+    const cjk = "。！？，；".includes(c);
+    const nx = ca[i + 1];
+    if (!cjk && nx !== undefined && !/\s/.test(nx)) continue; // "2.5", "1,000": không phải dấu ngắt
+    if (weak && letters - done < 8) continue;
+    if (letters <= done) continue;
+    best = a.slice(0, pos);
+  }
+  if (!best) return "";
+  // chỉ chốt khi dấu ngắt đó cũng có mặt ở bản mới
+  return b.startsWith(best) ? best : "";
 }
 
 function parseTokens(txt) {
