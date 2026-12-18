@@ -117,3 +117,38 @@ $("subRate").onchange = (e) => chrome.storage.sync.set({ subRate: Number(e.targe
 $("subDuck").oninput = (e) => { $("subDuckVal").textContent = Math.round(e.target.value * 100) + "%"; };
 $("subDuck").onchange = (e) => chrome.storage.sync.set({ subDuck: Number(e.target.value) });
 $("subEnStyle").onchange = (e) => chrome.storage.sync.set({ subEnStyle: e.target.value });
+
+// ---------- Nghe & tạo phụ đề ----------
+let asrOnThisTab = false;
+function renderAsr(st) {
+  const mine = !!(st && st.active && tab && st.tabId === tab.id);
+  asrOnThisTab = mine;
+  $("asrBtn").textContent = mine ? "Dừng nghe" : "Bắt đầu nghe tab này";
+  $("asrBtn").className = mine ? "off" : "";
+  let t = "Tắt";
+  if (st && st.active) {
+    if (!mine) t = "Đang nghe một tab khác";
+    else t = st.state === "loading" ? "Đang tải model… " + (st.progress | 0) + "%" : st.state === "ready" ? "Đang nghe" : "Đang khởi động…";
+  }
+  $("asrStatus").textContent = t;
+}
+async function pollAsr() {
+  const st = await chrome.runtime.sendMessage({ type: "asrStatus" }).catch(() => null);
+  renderAsr(st);
+}
+$("asrBtn").onclick = async () => {
+  $("asrErr").textContent = ""; $("asrErr").style.cssText = "color:#dc2626;font-size:12px;margin-top:8px";
+  if (!tab) return;
+  let r;
+  if (asrOnThisTab) r = await chrome.runtime.sendMessage({ type: "asrStop", tabId: tab.id }).catch(() => null);
+  else {
+    try {
+      const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id }); // cần thao tác của người dùng
+      r = await chrome.runtime.sendMessage({ type: "asrStart", tabId: tab.id, streamId });
+    } catch (e) { r = { ok: false, error: e.message || String(e) }; }
+  }
+  if (r && r.ok === false) $("asrErr").textContent = "Lỗi: " + (r.error || "không bắt được âm thanh tab này");
+  pollAsr();
+};
+pollAsr();
+setInterval(pollAsr, 1000);

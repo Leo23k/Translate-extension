@@ -39,6 +39,12 @@
     <option value="below">Bản dịch dưới tin gốc</option>
     <option value="replace">Thay tin gốc (rê chuột xem gốc)</option>
   </select>
+  <h2>Nghe &amp; tạo phụ đề (video/livestream chưa có phụ đề)</h2>
+  <button id="asrBtn">Bắt đầu nghe tab này</button>
+  <div id="asrStatus" class="hint">Tắt</div>
+  <div id="asrErr"></div>
+  <div class="hint">Nhận được tiếng Trung, Anh, Nhật, Hàn, Quảng Đông. Lần đầu tải model ~240 MB. Phím tắt: Alt+L</div>
+
   <h2>Phụ đề video (dịch + đọc)</h2>
   <div class="row"><input type="checkbox" id="subEnabled"><span>Dịch phụ đề video (Bilibili, YouTube, Netflix…) — Alt+S</span></div>
   <div class="row"><input type="checkbox" id="subTts"><span>Đọc phụ đề (giọng Kokoro tiếng Việt, chạy trong máy)</span></div>

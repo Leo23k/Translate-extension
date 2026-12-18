@@ -97,6 +97,7 @@
 
   function tick() {
     if (!alive()) return stop();
+    if (asrOn()) return; // đang nghe tiếng của tab: không dùng phụ đề có sẵn
     if (!document.querySelector("video")) return; // khung không có video
     if (activeVideo()?.seeking) return; // đang tua: đợi tới vị trí mới
     if (cueTick()) return; // đã có file phụ đề -> không cần đọc chữ trên màn hình
@@ -126,7 +127,7 @@
     if (my < shownSeq) return; // đã có phụ đề mới hơn
     const same = rPart.src && rPart.src.split("-")[0] === base;
     const spoken = same ? part : rPart.t;
-    showText(same ? "" : (rDisp || rPart).t, my);
+    showText(same ? (asrOn() ? part : "") : (rDisp || rPart).t, my);
     speak(spoken, base);
   }
 
@@ -166,20 +167,20 @@
   function showText(text, my) {
     if (my < shownSeq) return;
     shownSeq = my;
-    if (!cfg.subShow) text = "";
+    if (!cfg.subShow && !asrOn()) text = "";
     const v = activeVideo();
-    if (!v) return;
-    const host = playerBox(v);
+    if (!v && !(asrOn() && asrFrameOk())) return;
+    const host = v ? playerBox(v) : (document.body || document.documentElement);
     if (!overlay || overlayHost !== host || !overlay.isConnected) {
       overlay?.remove();
       overlay = document.createElement("div");
-      overlay.className = "pt-sub-overlay notranslate";
+      overlay.className = "pt-sub-overlay notranslate" + (v ? "" : " pt-sub-fixed");
       overlay.setAttribute("translate", "no");
-      if (getComputedStyle(host).position === "static") host.style.position = "relative";
+      if (v && getComputedStyle(host).position === "static") host.style.position = "relative";
       host.appendChild(overlay);
       overlayHost = host;
     }
-    const fs = Math.max(14, Math.min(34, v.getBoundingClientRect().height / 22));
+    const fs = v ? Math.max(14, Math.min(34, v.getBoundingClientRect().height / 22)) : 22;
     overlay.style.fontSize = fs + "px";
     overlay.textContent = text;
     overlay.hidden = !text;
@@ -193,6 +194,7 @@
     else duck(false);
   }
   function duck(on) {
+    if (on && asrOn()) return; // đang nghe tab: offscreen tự giảm âm lượng luồng phát lại, không đụng volume của video
     for (const v of document.querySelectorAll("video")) {
       if (on && running && cfg.subTts && cfg.subDuck < 1) {
         if (!ducked.has(v)) { const orig = v.volume, set = orig * cfg.subDuck; ducked.set(v, { orig, set }); v.volume = set; }
@@ -288,6 +290,7 @@
   }
 
   function cueTick() {
+    if (asrOn()) return true;
     if (!cuesValid()) return false;
     const v = activeVideo();
     if (!v || v.seeking) return true;
@@ -351,6 +354,75 @@ html.pt-sub-hide video::cue { color: transparent !important; background: transpa
   chrome.runtime.onMessage.addListener((m) => {
     if (m && m.type === "ttsEnds" && running) duckFor(m.ms);
   });
-  window.__ptSubsKill = stop;
+  // ---------- Nghe & tạo phụ đề (ASR) ----------
+  // Độc lập với subEnabled: offscreen gửi asrState/asrText qua background tới mọi khung.
+  let asrActive = false, asrEpoch = 0, asrPending = 0, interimBusy = false, interimLatest = "", noteTimer = null;
+  const asrOn = () => asrActive;
+  // Khung có video thì hiện trên video; khung chính không có video (và không có iframe trình phát) thì hiện cố định ở đáy cửa sổ.
+  function asrFrameOk() {
+    if (activeVideo()) return true;
+    if (window !== window.top) return false;
+    for (const f of document.querySelectorAll("iframe")) {
+      const r = f.getBoundingClientRect();
+      if (r.width >= 300 && r.height >= 150) return false;
+    }
+    return true;
+  }
+  function asrNote(text, ms) {
+    clearTimeout(noteTimer);
+    showText(text, ++seq);
+    if (ms) noteTimer = setTimeout(() => { if (!interimLatest) showText("", ++seq); }, ms);
+  }
+  async function asrInterim() {
+    if (interimBusy) return;
+    interimBusy = true;
+    try {
+      while (interimLatest && asrActive) {
+        const text = interimLatest, epoch = asrEpoch;
+        const r = await translate(text);
+        if (epoch !== asrEpoch || !asrActive) continue; // đã có câu final / tắt: bỏ kết quả cũ
+        if (interimLatest === text) interimLatest = "";
+        if (!r.failed) showText(r.t, ++seq);
+      }
+    } finally { interimBusy = false; }
+  }
+  function onAsr(m) {
+    if (!alive() || !m || (m.type !== "asrState" && m.type !== "asrText")) return;
+    if (m.type === "asrState") {
+      if (m.state === "off" || m.state === "error") {
+        const was = asrActive;
+        asrActive = false; asrEpoch++; interimLatest = "";
+        if (!was) return;
+        if (m.state === "error" && asrFrameOk()) { asrActive = true; asrNote("Lỗi nhận giọng nói: " + (m.error || ""), 5000); asrActive = false; }
+        else { clearTimeout(noteTimer); showText("", ++seq); }
+        return;
+      }
+      if (!asrFrameOk()) return;
+      asrActive = true;
+      if (m.state === "loading") asrNote("Đang tải model nhận giọng nói… " + (m.progress | 0) + "%");
+      else if (m.state === "ready") {
+        asrNote("", 0);
+        if (cfg.subTts && cfg.target.split("-")[0] === "vi") chrome.runtime.sendMessage({ type: "subTts", op: "warm" }).catch(() => {});
+      }
+      return;
+    }
+    if (!asrFrameOk()) return;
+    asrActive = true;
+    clearTimeout(noteTimer);
+    const text = norm(m.text || "");
+    if (!m.final) {
+      if (!text) return;
+      interimLatest = text;
+      asrInterim();
+      return;
+    }
+    asrEpoch++; interimLatest = "";
+    if (!text) { if (!asrPending) showText("", ++seq); return; }
+    asrPending++;
+    handle(text, text).finally(() => { asrPending--; });
+  }
+  chrome.runtime.onMessage.addListener(onAsr);
+
+  window.__ptSubsKill = () => { stop(); asrActive = false; overlay?.remove(); overlay = null; };
   init();
 })();

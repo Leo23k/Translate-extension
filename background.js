@@ -202,8 +202,8 @@ function ensureOffscreen() {
   offscreenReady = (async () => {
     const has = await chrome.offscreen.hasDocument?.().catch(() => false);
     if (!has) await chrome.offscreen.createDocument({
-      url: "offscreen.html", reasons: ["AUDIO_PLAYBACK"],
-      justification: "Đọc phụ đề bằng giọng Kokoro tiếng Việt",
+      url: "offscreen.html", reasons: ["AUDIO_PLAYBACK", "USER_MEDIA"],
+      justification: "Đọc phụ đề bằng giọng Kokoro tiếng Việt và nhận giọng nói từ âm thanh tab",
     }).catch((e) => { if (!/single offscreen/i.test(String(e))) throw e; }); // đã có sẵn -> dùng luôn
   })();
   offscreenReady.catch(() => { offscreenReady = null; });
@@ -284,6 +284,19 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 });
 
 chrome.commands.onCommand.addListener(async (cmd) => {
+  if (cmd === "toggle-asr") {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab) return;
+    const st = await asrStatus();
+    if (st.active && st.tabId === tab.id) { await asrStop(tab.id); return; }
+    try {
+      const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id });
+      await asrStart(tab.id, streamId);
+    } catch (e) {
+      chrome.tabs.sendMessage(tab.id, { type: "asrState", tabId: tab.id, state: "error", error: "Không bắt được âm thanh tab: " + (e.message || e) }).catch(() => {});
+    }
+    return;
+  }
   if (cmd === "toggle-subs") {
     const { subEnabled } = await chrome.storage.sync.get({ subEnabled: false });
     chrome.storage.sync.set({ subEnabled: !subEnabled });
@@ -293,3 +306,43 @@ chrome.commands.onCommand.addListener(async (cmd) => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (tab) sendToTab(tab.id, { type: "toggle" });
 });
+
+// ---------------- Nghe & tạo phụ đề (ASR trong offscreen) ----------------
+let asrTabId = null;
+
+async function asrStart(tabId, streamId) {
+  await ensureInjected(tabId);
+  await ensureOffscreen();
+  const { subDuck } = await chrome.storage.sync.get({ subDuck: 0.5 });
+  asrTabId = tabId;
+  return chrome.runtime.sendMessage({ type: "asr", op: "start", tabId, streamId, duck: subDuck });
+}
+async function asrStop(tabId) {
+  if (asrTabId === tabId) asrTabId = null;
+  const has = await chrome.offscreen.hasDocument?.().catch(() => false);
+  if (!has) return { ok: true };
+  return chrome.runtime.sendMessage({ type: "asr", op: "stop", tabId }).catch(() => ({ ok: true }));
+}
+async function asrStatus() {
+  const has = await chrome.offscreen.hasDocument?.().catch(() => false);
+  if (!has) return { active: false, tabId: null, state: "off", progress: 0 };
+  const r = await chrome.runtime.sendMessage({ type: "asr", op: "status" }).catch(() => null);
+  return r || { active: false, tabId: null, state: "off", progress: 0 };
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg) return;
+  if (msg.type === "asrStart") {
+    asrStart(msg.tabId, msg.streamId).then((r) => sendResponse(r || { ok: true }))
+      .catch((e) => { offscreenReady = null; sendResponse({ ok: false, error: String(e.message || e) }); });
+    return true;
+  }
+  if (msg.type === "asrStop") { asrStop(msg.tabId).then((r) => sendResponse(r || { ok: true })); return true; }
+  if (msg.type === "asrStatus") { asrStatus().then(sendResponse); return true; }
+  if ((msg.type === "asrText" || msg.type === "asrState") && msg.tabId != null && !sender.tab) {
+    if (msg.type === "asrState" && (msg.state === "off" || msg.state === "error") && asrTabId === msg.tabId) asrTabId = null;
+    chrome.tabs.sendMessage(msg.tabId, msg).catch(() => {}); // mọi khung; subs.js tự quyết định
+  }
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => { if (asrTabId === tabId) asrStop(tabId); });

@@ -122,6 +122,7 @@ function play(wav, volume, cont = false) {
   playingUntil = start + buf.duration;
   live.add(src);
   src.onended = () => live.delete(src);
+  asrDuck();
 }
 
 // Một câu gồm nhiều đoạn nối tiếp: phải dừng tất cả, không chỉ đoạn xếp cuối.
@@ -143,6 +144,7 @@ function stopAll() {
   queue.length = 0;
   stopSources();
   if (ctx) playingUntil = ctx.currentTime;
+  asrDuck();
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -157,4 +159,121 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true; // trả lời khi bắt đầu phát
   }
   sendResponse({ ok: true });
+});
+
+// ---------------- Nghe & tạo phụ đề (ASR) ----------------
+// Âm thanh tab -> (1) phát lại qua AudioContext thường (vì bắt tab sẽ tắt tiếng tab)
+//                 (2) AudioContext 16 kHz + AudioWorklet -> worker SenseVoice.
+let asrWorker = null, asrWorkerState = "off", asrProgress = 0; // off | loading | ready
+let asr = null; // {tabId, stream, playCtx, capCtx, pass, duck, unduckTimer}
+
+function asrNotify(msg) { chrome.runtime.sendMessage(msg).catch(() => {}); }
+
+function asrEnsureWorker() {
+  if (asrWorker) return;
+  asrWorkerState = "loading"; asrProgress = 0;
+  asrWorker = new Worker(chrome.runtime.getURL("asr/asr-worker.js"));
+  asrWorker.onmessage = (e) => {
+    const m = e.data || {};
+    if (m.type === "progress") {
+      asrProgress = m.total ? Math.min(100, Math.round((m.loaded / m.total) * 100)) : 0;
+      if (asr) asrNotify({ type: "asrState", tabId: asr.tabId, state: "loading", progress: asrProgress });
+    } else if (m.type === "ready") {
+      asrWorkerState = "ready"; asrProgress = 100;
+      if (asr) asrNotify({ type: "asrState", tabId: asr.tabId, state: "ready", progress: 100 });
+    } else if (m.type === "text") {
+      if (asr) asrNotify({ type: "asrText", tabId: asr.tabId, text: m.text || "", lang: m.lang || "", final: !!m.final });
+    } else if (m.type === "error") {
+      const tabId = asr && asr.tabId;
+      if (asrWorkerState !== "ready") { try { asrWorker.terminate(); } catch {} asrWorker = null; asrWorkerState = "off"; }
+      if (tabId != null) { asrNotify({ type: "asrState", tabId, state: "error", error: String(m.error || "Lỗi nhận giọng nói") }); asrStop(false); }
+    }
+  };
+  asrWorker.onerror = (e) => {
+    const tabId = asr && asr.tabId;
+    try { asrWorker.terminate(); } catch {}
+    asrWorker = null; asrWorkerState = "off";
+    if (tabId != null) { asrNotify({ type: "asrState", tabId, state: "error", error: "Không chạy được bộ nhận giọng nói: " + (e.message || "") }); asrStop(false); }
+  };
+  asrWorker.postMessage({ type: "init" });
+}
+
+function asrDuck() {
+  if (!asr || !asr.pass || !playCtxOf(asr)) return;
+  const pc = asr.playCtx, g = asr.pass.gain;
+  clearTimeout(asr.unduckTimer);
+  const remain = ctx ? Math.max(0, playingUntil - ctx.currentTime) : 0;
+  if (remain > 0) {
+    g.cancelScheduledValues(pc.currentTime);
+    g.setTargetAtTime(Math.max(0, Math.min(1, asr.duck)), pc.currentTime, 0.05);
+    asr.unduckTimer = setTimeout(asrDuck, remain * 1000 + 250); // kiểm tra lại khi hết câu
+  } else {
+    g.cancelScheduledValues(pc.currentTime);
+    g.setTargetAtTime(1, pc.currentTime, 0.15);
+  }
+}
+const playCtxOf = (a) => a && a.playCtx && a.playCtx.state !== "closed" ? a.playCtx : null;
+
+async function asrStart(msg) {
+  if (asr) await asrStop(true);
+  const { tabId, streamId } = msg;
+  let stream;
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId } }, video: false,
+  });
+  const s = { tabId, stream, playCtx: null, capCtx: null, pass: null, duck: typeof msg.duck === "number" ? msg.duck : 0.5, unduckTimer: 0 };
+  asr = s;
+  try {
+    // (1) phát lại âm thanh tab
+    s.playCtx = new AudioContext();
+    s.pass = s.playCtx.createGain();
+    s.playCtx.createMediaStreamSource(stream).connect(s.pass).connect(s.playCtx.destination);
+    // (2) đưa 16 kHz vào worker
+    s.capCtx = new AudioContext({ sampleRate: 16000 });
+    await s.capCtx.audioWorklet.addModule(chrome.runtime.getURL("asr/asr-capture-worklet.js"));
+    const node = new AudioWorkletNode(s.capCtx, "capture-processor", { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: "explicit" });
+    node.port.onmessage = (e) => {
+      if (asr === s && asrWorker && asrWorkerState === "ready") asrWorker.postMessage({ type: "audio", samples: e.data }, [e.data.buffer]);
+    };
+    const mute = s.capCtx.createGain(); mute.gain.value = 0;
+    s.capCtx.createMediaStreamSource(stream).connect(node);
+    node.connect(mute).connect(s.capCtx.destination);
+    stream.getAudioTracks().forEach((t) => t.addEventListener("ended", () => {
+      if (asr === s) { asrNotify({ type: "asrState", tabId, state: "off" }); asrStop(false); }
+    }));
+    asrEnsureWorker();
+    asrNotify({ type: "asrState", tabId, state: asrWorkerState, progress: asrProgress });
+    if (asrWorkerState === "ready") asrWorker.postMessage({ type: "reset" });
+  } catch (e) {
+    await asrStop(false);
+    throw e;
+  }
+}
+
+async function asrStop(notify) {
+  const s = asr;
+  if (!s) return;
+  asr = null;
+  clearTimeout(s.unduckTimer);
+  try { s.stream.getTracks().forEach((t) => t.stop()); } catch {}
+  for (const c of [s.playCtx, s.capCtx]) { try { await c.close(); } catch {} }
+  if (asrWorker) asrWorker.postMessage({ type: "reset" });
+  if (notify) asrNotify({ type: "asrState", tabId: s.tabId, state: "off" });
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || msg.type !== "asr") return;
+  if (msg.op === "start") {
+    asrStart(msg).then(() => sendResponse({ ok: true }), (e) => sendResponse({ ok: false, error: String(e && e.message || e) }));
+    return true;
+  }
+  if (msg.op === "stop") {
+    if (asr && (msg.tabId == null || asr.tabId === msg.tabId)) asrStop(true).then(() => sendResponse({ ok: true }));
+    else sendResponse({ ok: true });
+    return true;
+  }
+  if (msg.op === "status") {
+    sendResponse({ active: !!asr, tabId: asr ? asr.tabId : null, state: asr ? asrWorkerState : "off", progress: asrProgress });
+    return;
+  }
 });

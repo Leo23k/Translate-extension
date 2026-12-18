@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Page Translator",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Dịch toàn trang, dịch chat livestream, dịch và đọc phụ đề video (YouTube, Twitch, Kick, TikTok, Douyin, Bilibili...) bằng Google Dịch, DeepL hoặc Microsoft.",
   "permissions": [
     "storage",
     "contextMenus",
     "activeTab",
     "scripting",
-    "offscreen"
+    "offscreen",
+    "tabCapture"
   ],
   "host_permissions": [
     "<all_urls>",
@@ -50,6 +51,12 @@
         "default": "Alt+S"
       },
       "description": "Bật/tắt dịch + đọc phụ đề video"
+    },
+    "toggle-asr": {
+      "suggested_key": {
+        "default": "Alt+L"
+      },
+      "description": "Bật/tắt nghe & tạo phụ đề"
     }
   },
   "content_scripts": [

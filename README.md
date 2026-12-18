@@ -36,3 +36,15 @@ Chức năng riêng, không phụ thuộc "Dịch trang". Bật trong popup mụ
 - **Không đọc được phụ đề cứng** (chữ in sẵn vào hình video), vì đó là điểm ảnh chứ không phải chữ. Phụ đề CC của Bilibili cần đăng nhập mới hiện.
 
 Bản quyền: model [Kokoro-Vietnamese-Lite](https://huggingface.co/loanhviet/Kokoro-Vietnamese-Lite) (Apache-2.0), từ điển [SEA-G2P](https://github.com/pnnbao97/sea-g2p) (Apache-2.0) và onnxruntime-web (MIT), xem thư mục `tts/`.
+
+## Nghe & tạo phụ đề (1.5.0)
+
+Dành cho video/livestream **chưa có phụ đề**. Extension nghe âm thanh của tab, nhận giọng nói bằng SenseVoice (chạy trong máy), dịch sang ngôn ngữ đích, hiện lên video và có thể đọc bằng Kokoro.
+
+- Bật trong popup mục **Nghe & tạo phụ đề** ("Bắt đầu nghe tab này") hoặc nhấn **Alt+L**. Không cần bật "Dịch phụ đề video".
+- Nhận được tiếng Trung, Anh, Nhật, Hàn, Quảng Đông.
+- Lần đầu phải tải model khoảng 240 MB từ Hugging Face (có hiện phần trăm), các lần sau dùng bản đã lưu.
+- Do quy tắc bắt âm thanh của Chrome, phải bấm bắt đầu (hoặc Alt+L) một lần cho mỗi tab; mỗi lúc chỉ nghe được một tab.
+- Khi nghe, tab vẫn có tiếng như thường. Lúc đang đọc bản dịch, âm thanh tab tự giảm theo mức "Âm lượng video lúc đang đọc".
+- Nếu trang không có thẻ video, phụ đề hiện cố định ở đáy cửa sổ.
+- Cần quyền mới `tabCapture`: Chrome sẽ hỏi lại khi cập nhật lên bản này.
